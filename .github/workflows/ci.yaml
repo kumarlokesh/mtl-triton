@@ -1,0 +1,69 @@
+name: ci
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  test:
+    # Hosted macOS runners are VMs without a usable Metal GPU, so CI runs the
+    # host and compile tiers only; the gpu tier runs on a Mac with a Metal GPU.
+    # The macos-26 image ships Xcode's Metal toolchain (macos-27 does not).
+    runs-on: macos-26
+    # A Triton build on a cache miss takes most of this.
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install uv
+        run: brew install uv
+
+      - name: Metal toolchain
+        run: |
+          xcrun metal --version || xcodebuild -downloadComponent MetalToolchain
+          xcrun metal --version
+
+      - name: Cache key for the Triton wheel
+        id: triton-key
+        run: |
+          macos="$(sw_vers -productVersion | cut -d. -f1)"
+          xcode="$(xcodebuild -version | head -n 1 | tr ' ' '-')"
+          script="$(shasum -a 256 scripts/build_triton.sh | cut -c1-16)"
+          echo "key=triton-macos${macos}-${xcode}-py312-${script}" >> "$GITHUB_OUTPUT"
+
+      - name: Restore the Triton wheel
+        id: triton-cache
+        uses: actions/cache/restore@v4
+        with:
+          path: .build/wheels
+          key: ${{ steps.triton-key.outputs.key }}
+
+      - name: Build or reuse Triton
+        run: make build-triton
+
+      # Saved right after the build, so a later failing step does not cost
+      # the next run another full Triton build.
+      - name: Save the Triton wheel
+        if: steps.triton-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: .build/wheels
+          key: ${{ steps.triton-key.outputs.key }}
+
+      - name: Sync the environment
+        run: make sync
+
+      - name: Lint
+        run: make lint
+
+      - name: Test (host and compile tiers)
+        run: make test
+
+      - name: Triton build log
+        if: failure()
+        run: tail -n 200 .build/triton-build.log || true
