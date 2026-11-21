@@ -16,7 +16,7 @@ from collections.abc import Callable
 from types import ModuleType
 from typing import Any
 
-from triton.backends.compiler import BaseBackend, GPUTarget
+from triton.backends.compiler import BaseBackend, GPUTarget, Language
 
 from mtl_triton import __version__
 
@@ -40,6 +40,8 @@ class MetalOptions:
     debug: bool = False
     sanitize_overflow: bool = True
     arch: str | None = None
+    # Triton reads the warp size from the compiled kernel's metadata.
+    warp_size: int = WARP_SIZE
     # Apple GPUs have no fp8 types.
     supported_fp8_dtypes: tuple[str, ...] = ()
     deprecated_fp8_dot_operand_dtypes: tuple[str, ...] = ()
@@ -50,6 +52,9 @@ class MetalOptions:
     max_num_imprecise_acc_default: int = 0
     backend_name: str = BACKEND_NAME
     instrumentation_mode: str = ""
+    # Triton's JIT passes this on every launch (the floating-point sanitizer
+    # knob); the sanitizer is not supported here, so it is accepted and ignored.
+    fpsan_homomorphic_casts: bool = False
     # Options of the CUDA and HIP backends that kernels and autotune configs
     # pass as launch keywords. Triton rejects a keyword that is not a field
     # here, so these are accepted and ignored.
@@ -111,14 +116,20 @@ class MetalBackend(BaseBackend):  # type: ignore[misc]
     def load_dialects(self, context: Any) -> None:
         pass
 
-    def add_stages(
-        self, stages: dict[str, Any], options: MetalOptions, language: Any = None
-    ) -> None:
+    def add_stages(self, stages: dict[str, Any], options: MetalOptions, language: Language) -> None:
         # Triton starts at the stage named after the source: "ttir" for
-        # @triton.jit kernels, "ttgir" for Gluon kernels.
+        # @triton.jit kernels, "glir" for Gluon kernels.
+        if language == Language.GLUON:
+            stages["glir"] = self._gluon_not_supported
+            stages["ttgir"] = self._gluon_not_supported
+            return
         stages["ttir"] = self._lowering_not_implemented
         stages["ttgir"] = self._lowering_not_implemented
 
     @staticmethod
     def _lowering_not_implemented(src: Any, metadata: dict[str, Any]) -> str:
         raise NotImplementedYetError("mtl-triton: lowering to Metal is not implemented yet")
+
+    @staticmethod
+    def _gluon_not_supported(src: Any, metadata: dict[str, Any]) -> str:
+        raise NotImplementedYetError("mtl-triton: Gluon kernels are not supported")

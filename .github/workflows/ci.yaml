@@ -33,8 +33,9 @@ jobs:
         run: |
           macos="$(sw_vers -productVersion | cut -d. -f1)"
           xcode="$(xcodebuild -version | head -n 1 | tr ' ' '-')"
-          script="$(shasum -a 256 scripts/build_triton.sh | cut -c1-16)"
-          echo "key=triton-macos${macos}-${xcode}-py312-${script}" >> "$GITHUB_OUTPUT"
+          # Only the script's TRITON_* lines (tag, SHA, build settings) change the wheel.
+          recipe="$(grep -E '^TRITON_[A-Z_]+=' scripts/build_triton.sh | shasum -a 256 | cut -c1-16)"
+          echo "key=triton-macos${macos}-${xcode}-py312-${recipe}" >> "$GITHUB_OUTPUT"
 
       - name: Restore the Triton wheel
         id: triton-cache

@@ -8,7 +8,7 @@ import pytest
 import torch
 import triton
 import triton.language as tl
-from triton.backends.compiler import GPUTarget
+from triton.backends.compiler import GPUTarget, Language
 from triton.compiler import ASTSource
 
 from mtl_triton.compiler import MetalBackend, MetalOptions, NotImplementedYetError
@@ -17,7 +17,7 @@ from mtl_triton.driver import MetalDriver
 TARGET = GPUTarget("metal", "apple", 32)
 
 
-# From Triton's python/tutorials/01-vector-add.py at v3.8.0 (MIT License),
+# From Triton's python/tutorials/01-vector-add.py at v3.9.0 (MIT License),
 # unchanged apart from the comments.
 @triton.jit
 def add_kernel(x_ptr, y_ptr, output_ptr, n_elements, BLOCK_SIZE: tl.constexpr):
@@ -90,6 +90,14 @@ def test_compilation_stops_at_the_backend() -> None:
     ) as e:
         triton.compile(src, target=TARGET)
     assert _raised_in_mtl_triton(e.value)
+
+
+def test_gluon_kernels_fail_with_a_clear_error() -> None:
+    stages: dict[str, object] = {}
+    MetalBackend(TARGET).add_stages(stages, MetalOptions(), Language.GLUON)
+    assert list(stages) == ["glir", "ttgir"]
+    with pytest.raises(NotImplementedYetError, match="Gluon kernels are not supported"):
+        stages["glir"]("", {})  # type: ignore[operator]
 
 
 def test_dot_fails_with_a_clear_error() -> None:

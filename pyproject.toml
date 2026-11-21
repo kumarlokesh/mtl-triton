@@ -26,14 +26,15 @@ dev = [
     "pytest-timeout>=2.3",
     "ruff>=0.8",
 ]
-# Triton's own build requirements (its pyproject.toml at v3.8.0); installed by
-# build_triton.sh because the wheel is built with --no-build-isolation.
+# Triton's own build requirements (its pyproject.toml at v3.9.0), kept installed
+# so `make sync` does not remove them; build_triton.sh installs the same list
+# from Triton's source tree because the wheel is built with --no-build-isolation.
 triton-build = [
     "cmake>=3.20,<4.0",
     "lit",
+    "nanobind==2.10.2",
     "ninja>=1.11.1",
     "pip",
-    "pybind11>=2.13.1",
     "setuptools>=40.8.0",
     "wheel",
 ]

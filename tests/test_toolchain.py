@@ -12,8 +12,8 @@ import subprocess
 
 import pytest
 
-TRITON_VERSION = "3.8.0"
-TRITON_SHORT_SHA = "c01b6774"  # tag v3.8.0, as in scripts/build_triton.sh
+TRITON_VERSION = "3.9.0"
+TRITON_SHORT_SHA = "b7ddcf86"  # tag v3.9.0, as in scripts/build_triton.sh
 TORCH_VERSION = "2.14.1"
 
 

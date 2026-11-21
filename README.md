@@ -21,7 +21,7 @@ to compile unmodified `@triton.jit` kernels and run them on Apple silicon GPUs.
 ## Planned requirements
 
 - macOS 26 or later, on an Apple silicon Mac (M1 or later)
-- Triton 3.8.0 built from source, and PyTorch 2.14.1
+- Triton 3.9.0 built from source, and PyTorch 2.14.1
 - No Xcode needed to run kernels (Metal code is compiled at runtime)
 
 ## License
