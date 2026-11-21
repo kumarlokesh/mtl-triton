@@ -1,0 +1,73 @@
+[project]
+name = "mtl-triton"
+version = "0.0.0"
+description = "A Metal backend for Triton: run @triton.jit kernels on Apple silicon GPUs"
+readme = "README.md"
+license = "MIT"
+license-files = ["LICENSE"]
+requires-python = ">=3.11"
+# Triton is deliberately not listed. PyPI has no macOS wheels for it, so
+# scripts/build_triton.sh builds the pinned tag from source and installs the
+# wheel into the venv. `make sync` runs `uv sync --inexact` so
+# uv never removes it.
+dependencies = [
+    "torch==2.14.1",
+]
+
+[dependency-groups]
+dev = [
+    "mypy>=1.13",
+    "numpy>=1.26",
+    "pytest>=8.3",
+    "pytest-timeout>=2.3",
+    "ruff>=0.8",
+]
+# Triton's own build requirements (its pyproject.toml at v3.8.0); installed by
+# build_triton.sh because the wheel is built with --no-build-isolation.
+triton-build = [
+    "cmake>=3.20,<4.0",
+    "lit",
+    "ninja>=1.11.1",
+    "pip",
+    "pybind11>=2.13.1",
+    "setuptools>=40.8.0",
+    "wheel",
+]
+
+[tool.uv]
+default-groups = ["dev", "triton-build"]
+
+[build-system]
+requires = ["hatchling>=1.26"]
+build-backend = "hatchling.build"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/mtl_triton"]
+
+[tool.ruff]
+line-length = 100
+target-version = "py311"
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "UP", "B", "SIM"]
+
+[tool.mypy]
+python_version = "3.11"
+strict = true
+files = ["src", "scripts", "tests"]
+
+[[tool.mypy.overrides]]
+module = ["triton", "triton.*"]
+ignore_missing_imports = true
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = "-ra --strict-markers"
+markers = [
+    "compile: compiles generated MSL (at runtime on a Metal device, or with xcrun metal in CI)",
+    "gpu: runs on an Apple silicon GPU (M1 or later) with MPS; never in CI",
+]
+# A hung GPU wait must not block the run: on timeout, pytest-timeout's thread
+# method dumps stacks and ends the process.
+timeout = 120
+timeout_method = "thread"
