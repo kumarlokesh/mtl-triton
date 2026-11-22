@@ -1,8 +1,10 @@
 #!/usr/bin/env bash
 # Build the pinned Triton from source and install it into the project venv.
 # Triton is never patched; Proton is not built; the wheel goes to .build/wheels/.
+# The static libraries and headers that mtl_triton._C compiles against go to
+# .build/triton-sdk/, so the extension builds without Triton's 5 GB build tree.
 #
-# Usage: scripts/build_triton.sh            build if no wheel for the pinned SHA exists, then install
+# Usage: scripts/build_triton.sh            build if the wheel or SDK for the pinned SHA is missing, then install
 #        FORCE=1 scripts/build_triton.sh    rebuild even if the wheel exists
 #        PROGRESS=1 scripts/build_triton.sh print build progress (always on in CI)
 set -euo pipefail
@@ -17,6 +19,7 @@ TRITON_MACOSX_DEPLOYMENT_TARGET="26.0"   # the oldest supported macOS; sets the 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 SRC="$ROOT/.build/triton"
 WHEELS="$ROOT/.build/wheels"
+SDK="$ROOT/.build/triton-sdk"
 LOG="$ROOT/.build/triton-build.log"
 VENV="$ROOT/.venv"
 PY="$VENV/bin/python"
@@ -35,8 +38,41 @@ wheel="$(ls "$WHEELS"/$wheel_glob 2>/dev/null | head -n 1 || true)"
 recipe="$(grep -E '^TRITON_[A-Z_]+=' "${BASH_SOURCE[0]}")"
 stamp="$SRC/build/.mtl-triton-recipe"
 
-if [[ -n "$wheel" && "${FORCE:-0}" != "1" ]]; then
-  # A wheel for the pinned SHA exists (locally or from the CI cache).
+# Triton's libraries that mtl_triton._C links: the dialects, analyses, passes and
+# the shared TritonGPU-to-LLVM patterns (the build makes them object libraries).
+SDK_LIBS="GluonIR GluonTransforms TritonAnalysis TritonGPUIR TritonGPUToLLVM
+  TritonGPUTransforms TritonIR TritonInstrumentIR TritonInstrumentToLLVM
+  TritonInstrumentTransforms TritonLLVMIR TritonNvidiaGPUIR TritonNvidiaGPUTransforms
+  TritonToTritonGPU TritonTools TritonTransforms f2reduce"
+
+export_sdk() {
+  local tb tmp="$SDK.tmp" lib dir
+  tb="$(ls -d "$SRC"/build/cmake.macosx-*-arm64-cpython-3.12 | head -n 1)"
+  rm -rf "$tmp"; mkdir -p "$tmp/lib" "$tmp/objs" "$tmp/include"
+  for lib in $SDK_LIBS; do
+    dir="$(find "$tb/lib" "$tb/third_party" -type d -name "$lib.dir" 2>/dev/null | head -n 1)"
+    [[ -n "$dir" ]] || die "no objects for $lib in $tb"
+    # Object basenames repeat across libraries, so each is prefixed with its library.
+    find "$dir" -name '*.o' | while read -r o; do cp "$o" "$tmp/objs/${lib}__$(basename "$o")"; done
+  done
+  libtool -static -o "$tmp/lib/libTritonCore.a" "$tmp"/objs/*.o 2>/dev/null
+  strip -S "$tmp/lib/libTritonCore.a"
+  rm -rf "$tmp/objs"
+  # Triton's headers, then the headers its build generates (TableGen .inc files).
+  cp -R "$SRC/include/." "$tmp/include/"
+  (cd "$tb/include" && find . -type f \( -name '*.h' -o -name '*.inc' \) -exec rsync -R {} "$tmp/include/" \;)
+  grep -E '^LLVM_DIR:PATH=' "$tb/CMakeCache.txt" | cut -d= -f2 > "$tmp/llvm_dir"
+  echo "$TRITON_SHA" > "$tmp/triton_sha"
+  echo "$recipe" > "$tmp/recipe"
+  rm -rf "$SDK"; mv "$tmp" "$SDK"
+  echo "build_triton: SDK in $SDK ($(du -sh "$SDK" | cut -f1))"
+}
+
+sdk_ok=0
+[[ "$(cat "$SDK/recipe" 2>/dev/null)" == "$recipe" ]] && sdk_ok=1
+
+if [[ -n "$wheel" && "$sdk_ok" == 1 && "${FORCE:-0}" != "1" ]]; then
+  # The wheel and SDK for the pinned SHA exist (locally or from the CI cache).
   echo "build_triton: reusing $(basename "$wheel")"
 else
   # 1. Source at the pinned tag, verified against the pinned SHA.
@@ -108,6 +144,7 @@ print("\n".join(tomllib.load(open(sys.argv[1], "rb"))["build-system"]["requires"
   echo "$recipe" > "$stamp"
   wheel="$(ls "$WHEELS"/$wheel_glob 2>/dev/null | head -n 1 || true)"
   [[ -n "$wheel" ]] || die "no wheel matching $wheel_glob in $WHEELS"
+  export_sdk
 fi
 
 # 4. Install.

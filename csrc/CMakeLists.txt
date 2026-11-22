@@ -1,0 +1,67 @@
+cmake_minimum_required(VERSION 3.20)
+project(mtl_triton_native C CXX OBJCXX)
+
+set(CMAKE_CXX_STANDARD 17)
+set(CMAKE_CXX_STANDARD_REQUIRED ON)
+set(CMAKE_POSITION_INDEPENDENT_CODE ON)
+if(NOT CMAKE_BUILD_TYPE)
+  set(CMAKE_BUILD_TYPE Release)
+endif()
+
+# The Triton SDK that scripts/build_triton.sh exports: Triton's headers and an
+# archive of its compiled libraries, for exactly one Triton commit.
+set(TRITON_SDK "" CACHE PATH "Directory exported by scripts/build_triton.sh")
+if(NOT EXISTS "${TRITON_SDK}/lib/libTritonCore.a")
+  message(FATAL_ERROR "No Triton SDK at '${TRITON_SDK}'; run `make build-triton`")
+endif()
+file(READ "${TRITON_SDK}/triton_sha" MTL_TRITON_SHA)
+string(STRIP "${MTL_TRITON_SHA}" MTL_TRITON_SHA)
+
+# The LLVM and MLIR that built that Triton (its prebuilt package).
+file(READ "${TRITON_SDK}/llvm_dir" LLVM_DIR)
+string(STRIP "${LLVM_DIR}" LLVM_DIR)
+get_filename_component(MLIR_DIR "${LLVM_DIR}/../mlir" ABSOLUTE)
+find_package(MLIR REQUIRED CONFIG)
+
+find_package(Python 3.11 REQUIRED COMPONENTS Interpreter Development.Module)
+execute_process(COMMAND "${Python_EXECUTABLE}" -m nanobind --cmake_dir
+                OUTPUT_VARIABLE nanobind_ROOT OUTPUT_STRIP_TRAILING_WHITESPACE)
+find_package(nanobind CONFIG REQUIRED)
+
+# The build ID enters Triton's cache key: the Triton commit plus a hash of
+# these sources.
+set(MTL_SOURCES Compile.cpp Lowering.cpp MSLPrinter.cpp Device.mm Module.cpp)
+set(_hash_input "")
+foreach(f ${MTL_SOURCES} Compile.h Lowering.h MSLPrinter.h Device.h CMakeLists.txt)
+  file(SHA256 "${CMAKE_CURRENT_SOURCE_DIR}/${f}" _h)
+  string(APPEND _hash_input "${_h}")
+endforeach()
+string(SHA256 _src_hash "${_hash_input}")
+string(SUBSTRING "${MTL_TRITON_SHA}" 0 8 _triton_short)
+string(SUBSTRING "${_src_hash}" 0 16 _src_short)
+set(MTL_BUILD_ID "${_triton_short}-${_src_short}")
+message(STATUS "mtl_triton._C build id: ${MTL_BUILD_ID}")
+
+# MLIR-side code: no RTTI or exceptions, like LLVM and Triton.
+add_library(mtl_lowering STATIC Compile.cpp Lowering.cpp MSLPrinter.cpp)
+target_compile_options(mtl_lowering PRIVATE -fno-rtti -fno-exceptions)
+target_include_directories(mtl_lowering PRIVATE
+  "${TRITON_SDK}/include" ${MLIR_INCLUDE_DIRS} ${LLVM_INCLUDE_DIRS})
+target_compile_definitions(mtl_lowering PRIVATE ${LLVM_DEFINITIONS})
+target_link_libraries(mtl_lowering PUBLIC
+  "${TRITON_SDK}/lib/libTritonCore.a"
+  MLIRIR MLIRParser MLIRPass MLIRTransforms MLIRSupport MLIRLLVMDialect
+  MLIRGPUDialect MLIRSCFDialect MLIRSCFTransforms MLIRArithDialect
+  MLIRArithTransforms MLIRArithToLLVM MLIRMathDialect MLIRMathToLLVM
+  MLIRControlFlowDialect MLIRControlFlowToLLVM MLIRUBDialect MLIRUBToLLVM
+  MLIRIndexToLLVM MLIRSCFToControlFlow MLIRReconcileUnrealizedCasts
+  MLIRNVVMDialect MLIRROCDLDialect MLIRTargetLLVMIRExport
+  MLIRGPUToNVVMTransforms MLIRGPUToROCDLTransforms
+  MLIRNVVMToLLVMIRTranslation MLIRROCDLToLLVMIRTranslation LLVMPasses)
+
+# The Python module: RTTI and exceptions on.
+nanobind_add_module(_C NB_STATIC Module.cpp Device.mm)
+target_compile_definitions(_C PRIVATE
+  MTL_BUILD_ID="${MTL_BUILD_ID}" MTL_TRITON_SHA="${MTL_TRITON_SHA}")
+target_compile_options(_C PRIVATE $<$<COMPILE_LANGUAGE:OBJCXX>:-fobjc-arc>)
+target_link_libraries(_C PRIVATE mtl_lowering "-framework Metal" "-framework Foundation")

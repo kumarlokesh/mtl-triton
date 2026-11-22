@@ -91,6 +91,20 @@ def triton_info() -> dict[str, Any]:
     return {"triton": version, "triton_git_sha": sha}
 
 
+def native_info() -> dict[str, Any]:
+    # The highest MTLGPUFamilyApple* (through the Metal API) and the extension's
+    # build id; None when mtl_triton._C is not built.
+    try:
+        from mtl_triton.native import device_info, native
+
+        return {
+            "gpu_family": device_info()["family"] or None,
+            "mtl_triton_build_id": native().build_id,
+        }
+    except ImportError:
+        return {"gpu_family": None, "mtl_triton_build_id": None}
+
+
 def project_info() -> dict[str, Any]:
     status = run("git", "status", "--porcelain", "--untracked-files=no", cwd=ROOT)
     return {
@@ -106,9 +120,7 @@ def report() -> dict[str, Any]:
         "macos_build": run("sw_vers", "-buildVersion"),
         "chip": run("sysctl", "-n", "machdep.cpu.brand_string"),
         **gpu_info(),
-        # Highest MTLGPUFamilyApple*. Needs the Metal API, which this project
-        # does not call yet.
-        "gpu_family": None,
+        **native_info(),
         **xcode_info(),
         **power_info(),
         "python": platform.python_version(),

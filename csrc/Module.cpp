@@ -1,0 +1,51 @@
+// mtl_triton._C: compiled with RTTI and exceptions, unlike the MLIR code.
+#include "Compile.h"
+#include "Device.h"
+
+#include <nanobind/nanobind.h>
+#include <nanobind/stl/string.h>
+
+namespace nb = nanobind;
+
+NB_MODULE(_C, m) {
+  m.doc() = "mtl-triton native code: TTGIR to Metal Shading Language, and "
+            "Metal device queries.";
+  m.attr("build_id") = MTL_BUILD_ID;
+  m.attr("triton_sha") = MTL_TRITON_SHA;
+
+  m.def(
+      "compile_ttgir",
+      [](const std::string &ttgir, bool enableFpFusion) {
+        mtl::CompileResult r;
+        {
+          nb::gil_scoped_release release;
+          r = mtl::compileTTGIR(ttgir, enableFpFusion);
+        }
+        nb::dict d;
+        d["ok"] = r.ok;
+        d["unsupported"] = r.unsupported;
+        d["error"] = r.error;
+        d["msl"] = r.msl;
+        d["name"] = r.name;
+        d["shared"] = r.sharedBytes;
+        return d;
+      },
+      nb::arg("ttgir"), nb::arg("enable_fp_fusion") = true,
+      "Lower TTGIR text to MSL. Returns a dict with ok, unsupported, error, "
+      "msl, name and shared (bytes of threadgroup memory).");
+
+  m.def(
+      "device_info",
+      []() {
+        mtl::DeviceInfo info = mtl::deviceInfo();
+        nb::dict d;
+        d["present"] = info.present;
+        d["name"] = info.name;
+        d["family"] = info.family;
+        d["max_threadgroup_memory"] = info.maxThreadgroupMemory;
+        d["max_threads_per_threadgroup"] = info.maxThreadsPerThreadgroup;
+        return d;
+      },
+      "The system default Metal device: name, highest Apple GPU family, and "
+      "limits.");
+}

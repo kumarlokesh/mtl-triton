@@ -7,8 +7,11 @@ __pycache__/
 .ruff_cache/
 .pytest_cache/
 
-# Triton source build and wheels (scripts/build_triton.sh)
+# Triton source build, wheels and SDK (scripts/build_triton.sh), extension build
 .build/
+
+# The native extension, built by scripts/build_ext.sh
+src/mtl_triton/_C*.so
 
 # macOS
 .DS_Store

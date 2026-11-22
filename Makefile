@@ -1,4 +1,4 @@
-.PHONY: sync build-triton fmt lint test test-gpu env
+.PHONY: sync build-triton build-ext fmt lint test test-gpu env
 
 export UV_SYSTEM_CERTS := 1
 
@@ -8,6 +8,10 @@ sync:
 
 build-triton:
 	scripts/build_triton.sh
+
+# mtl_triton._C, against the Triton that build-triton built.
+build-ext:
+	scripts/build_ext.sh
 
 fmt:
 	uv run --inexact ruff format .

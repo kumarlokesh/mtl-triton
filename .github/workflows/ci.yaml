@@ -28,20 +28,25 @@ jobs:
           xcrun metal --version || xcodebuild -downloadComponent MetalToolchain
           xcrun metal --version
 
-      - name: Cache key for the Triton wheel
+      - name: Cache key for the Triton build
         id: triton-key
         run: |
           macos="$(sw_vers -productVersion | cut -d. -f1)"
           xcode="$(xcodebuild -version | head -n 1 | tr ' ' '-')"
           # Only the script's TRITON_* lines (tag, SHA, build settings) change the wheel.
           recipe="$(grep -E '^TRITON_[A-Z_]+=' scripts/build_triton.sh | shasum -a 256 | cut -c1-16)"
-          echo "key=triton-macos${macos}-${xcode}-py312-${recipe}" >> "$GITHUB_OUTPUT"
+          echo "key=triton-sdk-macos${macos}-${xcode}-py312-${recipe}" >> "$GITHUB_OUTPUT"
 
-      - name: Restore the Triton wheel
+      # The wheel, the SDK that mtl_triton._C builds against, and the LLVM
+      # package both were built with.
+      - name: Restore the Triton build
         id: triton-cache
         uses: actions/cache/restore@v4
         with:
-          path: .build/wheels
+          path: |
+            .build/wheels
+            .build/triton-sdk
+            ~/.triton/llvm
           key: ${{ steps.triton-key.outputs.key }}
 
       - name: Build or reuse Triton
@@ -49,15 +54,21 @@ jobs:
 
       # Saved right after the build, so a later failing step does not cost
       # the next run another full Triton build.
-      - name: Save the Triton wheel
+      - name: Save the Triton build
         if: steps.triton-cache.outputs.cache-hit != 'true'
         uses: actions/cache/save@v4
         with:
-          path: .build/wheels
+          path: |
+            .build/wheels
+            .build/triton-sdk
+            ~/.triton/llvm
           key: ${{ steps.triton-key.outputs.key }}
 
       - name: Sync the environment
         run: make sync
+
+      - name: Build the extension
+        run: make build-ext
 
       - name: Lint
         run: make lint

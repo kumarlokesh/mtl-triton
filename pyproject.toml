@@ -39,8 +39,15 @@ triton-build = [
     "wheel",
 ]
 
+# What Triton's language tests import (its python/test-requirements.txt at
+# v3.9.0), for scripts/conformance.py.
+conformance = [
+    "numpy",
+    "scipy>=1.7.1",
+]
+
 [tool.uv]
-default-groups = ["dev", "triton-build"]
+default-groups = ["dev", "triton-build", "conformance"]
 
 [build-system]
 requires = ["hatchling>=1.26"]

@@ -3,15 +3,24 @@
 Triton imports this module through the `triton.backends` entry point named
 `metal` and uses the single concrete `BaseBackend` subclass defined here.
 
-Lowering to Metal is not implemented yet: the first compilation stage raises
-`NotImplementedError`, so a kernel launch reaches this backend and stops with a
-clear error instead of failing somewhere inside Triton.
+The stages are:
+
+- ttir: Triton's own TTIR passes.
+- ttgir: Triton's own TTGIR passes, for 32-thread SIMD-groups and no
+  asynchronous copies (Metal has none to pipeline).
+- msl: mtl_triton._C lowers the TTGIR text to LLVM dialect through Triton's
+  shared TritonGPU-to-LLVM patterns and prints it as Metal Shading Language.
+
+The MSL is compiled by the OS when the kernel is first loaded (driver.py).
 """
 
 from __future__ import annotations
 
 import dataclasses
+import functools
 import hashlib
+import os
+import subprocess
 from collections.abc import Callable
 from types import ModuleType
 from typing import Any
@@ -19,10 +28,13 @@ from typing import Any
 from triton.backends.compiler import BaseBackend, GPUTarget, Language
 
 from mtl_triton import __version__
+from mtl_triton.native import native
 
 BACKEND_NAME = "metal"
 WARP_SIZE = 32  # SIMD-group width of Apple GPUs
 MAX_THREADS_PER_THREADGROUP = 1024
+# torch.mps.compile_shader compiles with MSL 4.0 on macOS 26 and later.
+MSL_VERSION = "4.0"
 
 
 class NotImplementedYetError(NotImplementedError):
@@ -93,13 +105,23 @@ class MetalBackend(BaseBackend):  # type: ignore[misc]
     def __init__(self, target: GPUTarget) -> None:
         super().__init__(target)
 
+    @functools.cache  # noqa: B019 - one backend object per target
     def hash(self) -> str:
-        return f"{self.target}-mtl_triton-{__version__}"
+        # Everything that changes the MSL, or the GPU code the OS compiles it to.
+        fast_math = int(bool(os.environ.get("PYTORCH_MPS_FAST_MATH")))
+        return (
+            f"{self.target}-mtl_triton-{__version__}-{native().build_id}"
+            f"-msl{MSL_VERSION}-macos{_macos_build()}-fastmath{fast_math}"
+        )
 
     def parse_options(self, options: dict[str, Any]) -> MetalOptions:
         fields = {f.name for f in dataclasses.fields(MetalOptions)}
         args = {k: v for k, v in options.items() if k in fields and v is not None}
         args["arch"] = self.target.arch
+        # As in Triton's own backends: the knob can force fusion off.
+        from triton import knobs
+
+        args["enable_fp_fusion"] = knobs.language.fp_fusion_enabled(args.get("enable_fp_fusion"))
         if "extern_libs" in args:
             args["extern_libs"] = tuple(dict(args["extern_libs"]).items())
         return MetalOptions(**args)
@@ -123,13 +145,79 @@ class MetalBackend(BaseBackend):  # type: ignore[misc]
             stages["glir"] = self._gluon_not_supported
             stages["ttgir"] = self._gluon_not_supported
             return
-        stages["ttir"] = self._lowering_not_implemented
-        stages["ttgir"] = self._lowering_not_implemented
-
-    @staticmethod
-    def _lowering_not_implemented(src: Any, metadata: dict[str, Any]) -> str:
-        raise NotImplementedYetError("mtl-triton: lowering to Metal is not implemented yet")
+        stages["ttir"] = lambda src, metadata: make_ttir(src, metadata, options)
+        stages["ttgir"] = lambda src, metadata: make_ttgir(src, metadata, options)
+        stages["msl"] = lambda src, metadata: make_msl(src, metadata, options)
 
     @staticmethod
     def _gluon_not_supported(src: Any, metadata: dict[str, Any]) -> str:
         raise NotImplementedYetError("mtl-triton: Gluon kernels are not supported")
+
+
+@functools.cache
+def _macos_build() -> str:
+    # The OS build, e.g. "27C52": the runtime Metal compiler ships with the OS.
+    try:
+        out = subprocess.run(
+            ["sysctl", "-n", "kern.osversion"], capture_output=True, text=True, check=True
+        )
+        return out.stdout.strip()
+    except (OSError, subprocess.CalledProcessError):
+        return os.uname().release
+
+
+def make_ttir(mod: Any, metadata: dict[str, Any], options: MetalOptions) -> Any:
+    from triton._C.libtriton import ir, passes
+
+    pm = ir.pass_manager(mod.context)
+    pm.enable_debug()
+    passes.common.add_inliner(pm)
+    passes.ttir.add_rewrite_tensor_descriptor_to_pointer(pm)
+    passes.common.add_canonicalizer(pm)
+    passes.ttir.add_combine(pm)
+    passes.ttir.add_reorder_broadcast(pm)
+    passes.common.add_cse(pm)
+    passes.ttir.add_triton_licm(pm)
+    passes.common.add_symbol_dce(pm)
+    passes.ttir.add_loop_unroll(pm)
+    pm.run(mod, "make_ttir")
+    return mod
+
+
+def make_ttgir(mod: Any, metadata: dict[str, Any], options: MetalOptions) -> Any:
+    from triton._C.libtriton import ir, passes
+
+    pm = ir.pass_manager(mod.context)
+    pm.enable_debug()
+    passes.ttir.add_convert_to_ttgpuir(
+        pm, f"{BACKEND_NAME}:{options.arch}", options.num_warps, WARP_SIZE, options.num_ctas
+    )
+    passes.ttgpuir.add_coalesce(pm)
+    passes.ttgpuir.add_remove_layout_conversions(pm)
+    passes.ttgpuir.add_optimize_thread_locality(pm)
+    passes.ttgpuir.add_remove_layout_conversions(pm)
+    passes.ttgpuir.add_fuse_nested_loops(pm)
+    passes.common.add_canonicalizer(pm)
+    passes.ttir.add_triton_licm(pm)
+    passes.common.add_canonicalizer(pm)
+    passes.ttgpuir.add_reduce_data_duplication(pm)
+    passes.common.add_canonicalizer(pm)
+    passes.common.add_cse(pm)
+    passes.common.add_symbol_dce(pm)
+    pm.run(mod, "make_ttgir")
+    return mod
+
+
+def make_msl(mod: Any, metadata: dict[str, Any], options: MetalOptions) -> bytes:
+    # The module crosses into the extension as text: the extension has its own
+    # copy of MLIR, so IR objects cannot be shared with libtriton.
+    result = native().compile_ttgir(str(mod), enable_fp_fusion=options.enable_fp_fusion)
+    if not result["ok"]:
+        error: str = result["error"].removeprefix("mtl-triton: ")
+        if result["unsupported"]:
+            raise NotImplementedYetError(f"mtl-triton: {error}")
+        raise RuntimeError(f"mtl-triton: compiling to MSL failed: {error}")
+    metadata["name"] = result["name"]
+    metadata["shared"] = result["shared"]
+    msl: str = result["msl"]
+    return msl.encode("utf-8")
