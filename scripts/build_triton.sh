@@ -113,8 +113,12 @@ print("\n".join(tomllib.load(open(sys.argv[1], "rb"))["build-system"]["requires"
   start=$(date +%s)
   build() {
     cd "$SRC"
+    # The wheel's platform tag follows the interpreter's own platform unless
+    # _PYTHON_HOST_PLATFORM says otherwise: a python.org build (as on GitHub's
+    # runners) would tag the arm64-only wheel universal2.
     PATH="$VENV/bin:$PATH" TRITON_BUILD_PROTON="$TRITON_BUILD_PROTON" MAX_JOBS="$jobs" \
       MACOSX_DEPLOYMENT_TARGET="$TRITON_MACOSX_DEPLOYMENT_TARGET" \
+      _PYTHON_HOST_PLATFORM="macosx-$TRITON_MACOSX_DEPLOYMENT_TARGET-arm64" ARCHFLAGS="-arch arm64" \
       "$PY" -m pip wheel . --no-build-isolation --no-deps -w "$WHEELS" -v
   }
   if [[ -n "${CI:-}" || "${PROGRESS:-0}" == "1" ]]; then
