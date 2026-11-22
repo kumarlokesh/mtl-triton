@@ -11,7 +11,9 @@ synchronisation. There is a single device (0) and no stream object.
 
 from __future__ import annotations
 
+import functools
 import sys
+import warnings
 from collections.abc import Callable, Sequence
 from typing import Any
 
@@ -19,9 +21,18 @@ from triton.backends.compiler import GPUTarget
 from triton.backends.driver import DriverBase
 
 from mtl_triton.compiler import BACKEND_NAME, WARP_SIZE, NotImplementedYetError
+from mtl_triton.debug import DebugBuffer
 from mtl_triton.native import device_info
 
 MAX_THREADGROUP_MEMORY = 32 * 1024  # bytes, when no device can be queried
+# When the GPU's IORegistry entry has no core count (the key is undocumented).
+DEFAULT_CORE_COUNT = 8
+# Threads one GPU core keeps resident at a time, measured on Apple9 with
+# threadgroups of 32 to 1,024 threads.
+RESIDENT_THREADS_PER_CORE = 1024
+# Register-file size, in 32-bit registers per thread at 1,024 threads, that the
+# register counts below are expressed in (see get_device_properties).
+_REGS_PER_THREAD_AT_FULL_OCCUPANCY = 32
 _THREADS_LIMIT = 1 << 32  # Metal counts threads per grid dimension in 32 bits
 
 # How each scalar parameter type reaches its `constant T&` kernel argument:
@@ -61,12 +72,48 @@ _SCALAR_TYPES = {
 }
 
 
+@functools.cache
+def _core_count() -> int:
+    cores = int(device_info().get("core_count", 0))
+    if cores <= 0:
+        warnings.warn(
+            "mtl-triton: the GPU core count is not available from the IORegistry; "
+            f"reporting multiprocessor_count={DEFAULT_CORE_COUNT}",
+            stacklevel=3,
+        )
+        return DEFAULT_CORE_COUNT
+    return cores
+
+
+def kernel_n_regs(max_threads_per_threadgroup: int) -> int:
+    """The register count reported for a compiled kernel.
+
+    Metal does not report per-kernel register use; it lowers a pipeline's
+    thread limit when the kernel needs more registers than a full threadgroup
+    can have. The count is chosen so that Triton's occupancy formula,
+    `max_num_regs // (n_regs * warpSize * num_warps)`, gives the number of
+    programs that fit in one core's resident threads under that limit.
+    """
+    full = _REGS_PER_THREAD_AT_FULL_OCCUPANCY * 1024
+    return -(-full // max(1, max_threads_per_threadgroup))
+
+
 class MetalUtils:
     def get_device_properties(self, device: int) -> dict[str, Any]:
+        """The properties Triton's tutorials and heuristics read.
+
+        `multiprocessor_count` is the number of GPU cores. `max_num_regs` and
+        the per-kernel `n_regs` are not Apple GPU registers: they are values
+        that make the CUDA occupancy formula answer how many programs fit in
+        one core's resident threads (see kernel_n_regs).
+        """
         info = device_info()
         return {
+            "multiprocessor_count": _core_count(),
             "max_shared_mem": int(info["max_threadgroup_memory"]) or MAX_THREADGROUP_MEMORY,
             "warpSize": WARP_SIZE,
+            "max_num_regs": _REGS_PER_THREAD_AT_FULL_OCCUPANCY * RESIDENT_THREADS_PER_CORE,
+            "max_threads_per_sm": RESIDENT_THREADS_PER_CORE,
         }
 
     def load_binary(
@@ -88,8 +135,10 @@ class MetalUtils:
                 f"mtl-triton: {name!r} runs with SIMD-groups of "
                 f"{function.thread_execution_width} threads; kernels are compiled for {WARP_SIZE}"
             )
-        # The library holds the compiled pipeline; registers and spills are not reported.
-        return library, function, 0, 0, int(function.max_threads_per_threadgroup)
+        # The library holds the compiled pipeline. Metal reports no register
+        # counts or spills; n_regs is derived from the pipeline's thread limit.
+        max_threads = int(function.max_threads_per_threadgroup)
+        return library, function, kernel_n_regs(max_threads), 0, max_threads
 
     def unload_module(self, module: Any) -> None:
         pass
@@ -121,6 +170,8 @@ class MetalLauncher:
                     f"mtl-triton: argument {key} of type {ty} is not supported"
                 )
             self.params.append((index, ty))
+        debug = getattr(metadata, "mtl_debug", None)
+        self.debug = DebugBuffer(debug, self.name) if debug else None
         self.arg_casts: dict[int, str] = {}
         for position, (_, ty) in enumerate(self.params):
             if not ty.startswith("*"):
@@ -188,6 +239,8 @@ class MetalLauncher:
         values = self._kernel_args(args)
         if enter_hook is not None:
             enter_hook(launch_metadata)
+        if self.debug is not None:
+            values.append(self.debug.prepare())
         function(
             *values,
             threads=threads,
@@ -196,6 +249,9 @@ class MetalLauncher:
         )
         if exit_hook is not None:
             exit_hook(launch_metadata)
+        if self.debug is not None:
+            # Printing and asserting kernels are synchronous with the host.
+            self.debug.report()
 
 
 class MetalDriver(DriverBase):  # type: ignore[misc]

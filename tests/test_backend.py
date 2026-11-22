@@ -201,3 +201,38 @@ def test_target_is_the_device_family() -> None:
     target = triton.runtime.driver.active.get_current_target()
     assert target == GPUTarget("metal", target.arch, 32)
     assert target.arch in {f"apple{n}" for n in range(7, 12)}
+
+
+def test_kernel_register_count_follows_the_pipeline_thread_limit() -> None:
+    from mtl_triton.driver import kernel_n_regs
+
+    # Full threadgroups: 32 registers per thread; half the threads: twice that.
+    assert kernel_n_regs(1024) == 32
+    assert kernel_n_regs(512) == 64
+    assert kernel_n_regs(384) == 86
+
+
+def test_get_module_map_resolves_libdevice() -> None:
+    from mtl_triton import libdevice
+
+    backend = MetalBackend(COMPILE_TARGET)
+    assert backend.get_module_map() == {"triton.language.extra.libdevice": libdevice}
+
+
+@pytest.mark.gpu
+def test_device_properties_answer_the_occupancy_formula() -> None:
+    # The fused-softmax tutorial's formula: programs per core from registers.
+    from mtl_triton.native import device_info
+
+    props = triton.runtime.driver.active.utils.get_device_properties(0)
+    assert props["multiprocessor_count"] == device_info()["core_count"] > 0
+    assert props["warpSize"] == 32
+    assert props["max_shared_mem"] == device_info()["max_threadgroup_memory"]
+    x = torch.zeros(1024, device="mps")
+    for num_warps in (4, 8, 16):
+        kernel = add_kernel.warmup(x, x, x, 1024, BLOCK_SIZE=1024, num_warps=num_warps, grid=(1,))
+        kernel._init_handles()
+        occupancy = props["max_num_regs"] // (kernel.n_regs * props["warpSize"] * num_warps)
+        threads = kernel.n_max_threads
+        expected = props["max_threads_per_sm"] * threads // (1024 * 32 * num_warps)
+        assert occupancy == expected > 0

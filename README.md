@@ -3,12 +3,14 @@
 A Metal backend for [Triton](https://github.com/triton-lang/triton). The goal is
 to compile unmodified `@triton.jit` kernels and run them on Apple silicon GPUs.
 
-> **Status: early development.** Elementwise kernels work: Triton's vector-add
-> tutorial kernel runs unmodified on the GPU and matches a CPU reference, as do
-> masked loads and stores, 1-D to 3-D grids, scalar arguments, and fp32, fp16
-> and integer arithmetic. Reductions, atomics, `tl.dot` and attention come
-> next. An unsupported feature fails at compile time with an error that names
-> it.
+> **Status: early development.** Triton's vector-add and fused-softmax
+> tutorials run unmodified on the GPU, as does the layer-norm tutorial's
+> forward and backward pass. Supported: elementwise arithmetic in fp32, fp16,
+> bf16 and integers; reductions, scans, sorting and view ops; atomics;
+> `device_print` and `device_assert`; and most of libdevice. `tl.dot` and
+> attention come next. An unsupported feature fails at compile time with an
+> error that names it. [docs/metal-notes.md](docs/metal-notes.md) lists what
+> differs from Triton on other GPUs.
 
 ## How it works
 

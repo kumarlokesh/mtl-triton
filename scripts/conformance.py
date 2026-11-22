@@ -10,7 +10,9 @@ Every test gets a status and, unless it passed, a category:
   passed
   skipped            the test skipped itself (its reason is kept)
   unsupported        a feature mtl-triton does not support yet (a named error)
-  hardware           something Apple GPUs do not have (fp64, in kernels or in MPS)
+  hardware           something Apple GPUs do not have (fp64, in kernels or in MPS;
+                     more threadgroup memory than the device has)
+  torch-mps          PyTorch's own MPS operators failed in the test's setup
   cuda-only          the test itself needs CUDA (torch.cuda, a "cuda" device)
   wrong result       the kernel ran and the test's own check failed
   crash              any other error
@@ -58,6 +60,26 @@ EXPLAINED = [
         "fp32 subnormals are flushed to zero on Apple GPUs: the only mismatches are the three "
         "cases whose exact result is subnormal (measured)",
     ),
+    (
+        r"test_conversions\.py::test_typeconvert_upcast\[float16-float32\]",
+        "hardware",
+        "fp32 subnormals are flushed to zero on Apple GPUs: the test's emulated upcast builds "
+        "each fp16 subnormal as an fp32 subnormal before scaling it; the conversion itself is "
+        "exact for all 65,536 fp16 values (measured)",
+    ),
+    (
+        r"test_conversions\.py::test_typeconvert_downcast\[float32-bfloat16-",
+        "hardware",
+        "fp32 subnormals are flushed to zero on Apple GPUs: the mismatches are the fp32 "
+        "subnormal inputs, which the test's bit-level emulation keeps (measured)",
+    ),
+    (
+        r"test_reproducer\.py::test_triton_reproducer_path",
+        "unsupported",
+        "MLIR crash reproducers are written for make_ttir and make_ttgir; the test also expects "
+        "a make_llir stage, which this backend does not have (it lowers to LLVM dialect inside "
+        "mtl_triton._C)",
+    ),
 ]
 
 
@@ -70,10 +92,15 @@ def categorise(outcome: str, reason: str) -> str:
     errors = "\n".join(line for line in reason.splitlines() if line.startswith("E ")) or reason
     if re.search(
         r"Metal has no double type|MPS framework doesn't support float64|"
-        r"Undefined type Float8",  # MPS has no fp8 tensors
+        r"Undefined type Float8|"  # MPS has no fp8 tensors
+        r"OutOfResources: out of resource: shared memory",  # beyond the device's threadgroup memory
         errors,
     ):
         return "hardware"
+    # PyTorch's own MPS kernels failing in a test's setup (for example `==` on
+    # unsigned tensors): not a failure of this backend.
+    if "Failed to create function state object for: " in errors:
+        return "torch-mps"
     if (
         "NotImplementedYetError" in errors
         or re.search(r"mtl-triton: .*not supported", errors)
@@ -88,7 +115,11 @@ def categorise(outcome: str, reason: str) -> str:
     ):
         return "cuda-only"
     first = errors.splitlines()[0] if errors else ""
-    if re.match(r"E\s+(AssertionError|assert |Mismatched elements|Not equal to tolerance)", first):
+    if re.match(
+        r"E\s+(AssertionError|assert |Mismatched elements|Not equal to tolerance|"
+        r"ValueError: \d+ elements mismatch)",  # test_conversions' own check
+        first,
+    ):
         return "wrong result"
     return "crash"
 

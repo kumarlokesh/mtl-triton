@@ -28,11 +28,25 @@ NB_MODULE(_C, m) {
         d["msl"] = r.msl;
         d["name"] = r.name;
         d["shared"] = r.sharedBytes;
+        if (r.debugBuffer) {
+          nb::list formats, asserts;
+          for (auto &[format, kinds] : r.debugFormats)
+            formats.append(nb::make_tuple(format, kinds));
+          for (auto &a : r.debugAsserts)
+            asserts.append(nb::make_tuple(a[0], a[1], a[2], std::stoi(a[3])));
+          nb::dict debug;
+          debug["formats"] = formats;
+          debug["asserts"] = asserts;
+          d["debug"] = debug;
+        } else {
+          d["debug"] = nb::none();
+        }
         return d;
       },
       nb::arg("ttgir"), nb::arg("enable_fp_fusion") = true,
       "Lower TTGIR text to MSL. Returns a dict with ok, unsupported, error, "
-      "msl, name and shared (bytes of threadgroup memory).");
+      "msl, name, shared (bytes of threadgroup memory) and debug (None, or the "
+      "print formats and assert messages of a kernel with a debug buffer).");
 
   m.def(
       "device_info",
@@ -44,8 +58,9 @@ NB_MODULE(_C, m) {
         d["family"] = info.family;
         d["max_threadgroup_memory"] = info.maxThreadgroupMemory;
         d["max_threads_per_threadgroup"] = info.maxThreadsPerThreadgroup;
+        d["core_count"] = info.coreCount;
         return d;
       },
-      "The system default Metal device: name, highest Apple GPU family, and "
-      "limits.");
+      "The system default Metal device: name, highest Apple GPU family, "
+      "limits, and GPU core count (0 if unknown).");
 }

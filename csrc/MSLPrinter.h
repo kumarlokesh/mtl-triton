@@ -6,6 +6,8 @@
 
 #include <cstdint>
 #include <string>
+#include <utility>
+#include <vector>
 
 namespace mtl {
 
@@ -19,6 +21,13 @@ struct PrintedKernel {
   std::string msl;
   std::string name;
   int64_t sharedBytes = 0;
+  // Kernels that print or assert take a trailing debug buffer. Each format is
+  // the printf string and one kind letter per value (i, u: 32-bit signed and
+  // unsigned; I, U: 64-bit; f: float; p: pointer); each assert is its
+  // message, file, function and line.
+  bool debugBuffer = false;
+  std::vector<std::pair<std::string, std::string>> debugFormats;
+  std::vector<std::vector<std::string>> debugAsserts;
 };
 
 // `fpFusion` lets the Metal compiler contract a*b+c into an FMA across

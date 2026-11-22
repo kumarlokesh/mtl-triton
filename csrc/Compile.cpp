@@ -102,6 +102,9 @@ CompileResult compileTTGIR(const std::string &ttgir, bool fpFusion) {
   result.msl = std::move(printed.msl);
   result.name = std::move(printed.name);
   result.sharedBytes = printed.sharedBytes;
+  result.debugBuffer = printed.debugBuffer;
+  result.debugFormats = std::move(printed.debugFormats);
+  result.debugAsserts = std::move(printed.debugAsserts);
   return result;
 }
 

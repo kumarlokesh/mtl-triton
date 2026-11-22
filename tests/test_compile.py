@@ -49,13 +49,28 @@ def test_msl_is_readable() -> None:
 
 
 @triton.jit
-def atomic_kernel(x_ptr):
-    tl.atomic_add(x_ptr, 1.0)
+def atomic_add_i64_used_kernel(x_ptr, out_ptr):
+    tl.store(out_ptr, tl.atomic_add(x_ptr, 1))
 
 
 @triton.jit
-def print_kernel(x_ptr):
-    tl.device_print("x", tl.load(x_ptr))
+def atomic_cas_i64_kernel(x_ptr):
+    tl.atomic_cas(x_ptr, tl.cast(0, tl.int64), tl.cast(1, tl.int64))
+
+
+@triton.jit
+def atomic_max_i64_kernel(x_ptr):
+    tl.atomic_max(x_ptr, -1)
+
+
+@triton.jit
+def atomic_xchg_i64_kernel(x_ptr):
+    tl.atomic_xchg(x_ptr, 1)
+
+
+@triton.jit
+def atomic_poll_timeout_kernel(x_ptr):
+    tl.atomic_poll(x_ptr, 1, timeout_ns=1000)
 
 
 @triton.jit
@@ -66,11 +81,25 @@ def fp64_kernel(x_ptr, out_ptr):
 @pytest.mark.parametrize(
     ("kernel", "signature", "message"),
     [
-        (atomic_kernel, {"x_ptr": "*fp32"}, "atomic"),
-        (print_kernel, {"x_ptr": "*fp32"}, "device_print"),
+        (
+            atomic_add_i64_used_kernel,
+            {"x_ptr": "*i64", "out_ptr": "*i64"},
+            "64-bit atomic whose result is used",
+        ),
+        (atomic_cas_i64_kernel, {"x_ptr": "*i64"}, "64-bit atomic_cas"),
+        (atomic_max_i64_kernel, {"x_ptr": "*i64"}, "signed 64-bit atomic max and min"),
+        (atomic_xchg_i64_kernel, {"x_ptr": "*i64"}, "64-bit atomic_xchg"),
+        (atomic_poll_timeout_kernel, {"x_ptr": "*i32"}, "atomic_poll with a timeout"),
         (fp64_kernel, {"x_ptr": "*fp64", "out_ptr": "*fp64"}, "fp64 is not supported"),
     ],
-    ids=["atomic", "device_print", "fp64"],
+    ids=[
+        "atomic_add_i64_used",
+        "atomic_cas_i64",
+        "atomic_max_i64",
+        "atomic_xchg_i64",
+        "atomic_poll_timeout",
+        "fp64",
+    ],
 )
 def test_unsupported_features_fail_with_a_named_error(
     kernel: object, signature: dict[str, str], message: str
@@ -98,3 +127,18 @@ def test_shared_memory_size_reaches_metadata() -> None:
     # A cross-SIMD-group reduction goes through threadgroup memory.
     assert compiled.metadata.shared > 0
     assert f"{compiled.metadata.shared} bytes of shared memory" in compiled.asm["msl"].decode()
+
+
+def test_bf16_needs_a_measured_gpu_family() -> None:
+    from triton.backends.compiler import GPUTarget
+    from triton.compiler import ASTSource
+
+    from tests.kernels import max_kernel
+
+    src = ASTSource(
+        fn=max_kernel,
+        signature={"x_ptr": "*bf16", "out_ptr": "*bf16", "BLOCK": "constexpr"},
+        constexprs={"BLOCK": 1024},
+    )
+    with pytest.raises(NotImplementedYetError, match="bfloat16 is not supported on apple8"):
+        triton.compile(src, target=GPUTarget("metal", "apple8", 32))

@@ -133,7 +133,9 @@ class MetalBackend(BaseBackend):  # type: ignore[misc]
         return {"min_dot_size": _dot_not_supported}
 
     def get_module_map(self) -> dict[str, ModuleType]:
-        return {}
+        from mtl_triton import libdevice
+
+        return {"triton.language.extra.libdevice": libdevice}
 
     def load_dialects(self, context: Any) -> None:
         pass
@@ -219,5 +221,15 @@ def make_msl(mod: Any, metadata: dict[str, Any], options: MetalOptions) -> bytes
         raise RuntimeError(f"mtl-triton: compiling to MSL failed: {error}")
     metadata["name"] = result["name"]
     metadata["shared"] = result["shared"]
+    # Print formats and assert messages, for the launcher (mtl_triton.debug).
+    debug = result["debug"]
+    metadata["mtl_debug"] = (
+        None
+        if debug is None
+        else {
+            "formats": [list(f) for f in debug["formats"]],
+            "asserts": [list(a) for a in debug["asserts"]],
+        }
+    )
     msl: str = result["msl"]
     return msl.encode("utf-8")

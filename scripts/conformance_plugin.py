@@ -33,6 +33,13 @@ def pytest_collection_modifyitems(config: pytest.Config, items: list[pytest.Item
         items[:] = [i for i in items if i.nodeid not in skip]
 
 
+def _trim(reason: str) -> str:
+    """The report's error lines (all of them: a chained exception's cause can
+    be far from the end) and its last lines, which is what the runner reads."""
+    errors = "\n".join(line for line in reason.splitlines() if line.startswith("E "))
+    return (errors[-8000:] + "\n" + reason[-2000:]) if errors else reason[-4000:]
+
+
 def pytest_runtest_logstart(nodeid: str, location: Any) -> None:
     _write({"event": "start", "id": nodeid})
 
@@ -52,6 +59,6 @@ def pytest_runtest_logreport(report: pytest.TestReport) -> None:
             "id": report.nodeid,
             "when": report.when,
             "outcome": report.outcome,
-            "reason": reason[-4000:],
+            "reason": _trim(reason),
         }
     )

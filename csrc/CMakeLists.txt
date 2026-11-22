@@ -29,12 +29,15 @@ execute_process(COMMAND "${Python_EXECUTABLE}" -m nanobind --cmake_dir
 find_package(nanobind CONFIG REQUIRED)
 
 # The build ID enters Triton's cache key: the Triton commit plus a hash of
-# these sources.
-set(MTL_SOURCES Compile.cpp Lowering.cpp MSLPrinter.cpp Device.mm Module.cpp)
+# every source file here, so any change to the generated MSL misses the cache.
+file(GLOB _hashed RELATIVE "${CMAKE_CURRENT_SOURCE_DIR}" CONFIGURE_DEPENDS
+     "${CMAKE_CURRENT_SOURCE_DIR}/*.cpp" "${CMAKE_CURRENT_SOURCE_DIR}/*.h"
+     "${CMAKE_CURRENT_SOURCE_DIR}/*.mm" "${CMAKE_CURRENT_SOURCE_DIR}/CMakeLists.txt")
+list(SORT _hashed)
 set(_hash_input "")
-foreach(f ${MTL_SOURCES} Compile.h Lowering.h MSLPrinter.h Device.h CMakeLists.txt)
+foreach(f ${_hashed})
   file(SHA256 "${CMAKE_CURRENT_SOURCE_DIR}/${f}" _h)
-  string(APPEND _hash_input "${_h}")
+  string(APPEND _hash_input "${f}:${_h}")
 endforeach()
 string(SHA256 _src_hash "${_hash_input}")
 string(SUBSTRING "${MTL_TRITON_SHA}" 0 8 _triton_short)
@@ -64,4 +67,5 @@ nanobind_add_module(_C NB_STATIC Module.cpp Device.mm)
 target_compile_definitions(_C PRIVATE
   MTL_BUILD_ID="${MTL_BUILD_ID}" MTL_TRITON_SHA="${MTL_TRITON_SHA}")
 target_compile_options(_C PRIVATE $<$<COMPILE_LANGUAGE:OBJCXX>:-fobjc-arc>)
-target_link_libraries(_C PRIVATE mtl_lowering "-framework Metal" "-framework Foundation")
+target_link_libraries(_C PRIVATE mtl_lowering "-framework Metal" "-framework Foundation"
+  "-framework IOKit")

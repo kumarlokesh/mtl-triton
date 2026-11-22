@@ -15,6 +15,7 @@
 // being undefined behaviour in MSL's C++ rules.
 
 #include "MSLPrinter.h"
+#include "Prelude.h"
 
 #include "mlir/Dialect/LLVMIR/LLVMDialect.h"
 #include "mlir/Dialect/SCF/IR/SCF.h"
@@ -108,6 +109,10 @@ std::string fmtFloat(double d) {
   return s;
 }
 
+// GPU families on which a feature was measured to behave as the backend
+// assumes; elsewhere a kernel that needs it fails with an error naming it.
+bool measuredFamily(StringRef family) { return family == "apple9"; }
+
 class Printer {
 public:
   Printer(ModuleOp mod, bool fpFusion) : mod(mod), fpFusion(fpFusion) {}
@@ -126,8 +131,15 @@ private:
   int indent = 1;
   unsigned nextId = 0;
   std::optional<std::pair<std::string, unsigned>> lastLine;
+  bool usesDebug = false;
   bool usesPid = false, usesNpid = false, usesTid = false, usesSgid = false,
-       usesLane = false, usesSmem = false;
+       usesLane = false, usesSmem = false, usesAtomicHelpers = false,
+       usesMathPrelude = false;
+  // String globals (printf formats, assert messages), by the values that
+  // point at them.
+  llvm::DenseMap<Value, std::string> strings;
+  // The Apple GPU family the module targets ("apple9"), from ttg.target.
+  std::string family;
 
   // Errors ----------------------------------------------------------------
   bool failed() const { return !result.error.empty(); }
@@ -142,8 +154,6 @@ private:
     result.unsupported = unsupported;
   }
   void unsupportedOp(Operation *op) {
-    if (isa<LLVM::AtomicRMWOp, LLVM::AtomicCmpXchgOp, LLVM::FenceOp>(op))
-      return fail(op, "atomic operations are not supported yet", true);
     fail(op, "cannot print '" + op->getName().getStringRef() + "' as MSL",
          true);
   }
@@ -184,8 +194,13 @@ private:
       return "half";
     if (t.isF32())
       return "float";
-    if (t.isBF16())
+    if (t.isBF16()) {
+      if (!measuredFamily(family))
+        fail(op, "mtl-triton: bfloat16 is not supported on " + family +
+                     " yet (its rounding has been measured on apple9 only)",
+             true);
       return "bfloat";
+    }
     if (t.isF64()) {
       fail(op, "fp64 is not supported: Metal has no double type on the GPU",
            true);
@@ -495,6 +510,12 @@ private:
       unsupportedOp(op);
       return false;
     }
+    if (name.consume_front("libdevice."))
+      return emitLibdevice(op, name);
+    if (name.consume_front("debug_print."))
+      return emitDebugPrint(op, name);
+    if (name == "debug_assert")
+      return emitDebugAssert(op);
     if (name.consume_front("unsupported.")) {
       fail(op, "mtl-triton: " + name.str() + " is not supported yet", true);
       return false;
@@ -539,6 +560,14 @@ private:
       };
       std::string x = val(args[0]);
       std::string expr;
+      if (isa<LLVM::LLVMPointerType>(t)) {
+        // Pointers cross lanes as their 64 bits.
+        std::string bits = "as_type<uint2>(ulong(" + ptrAs(args[0], "uchar", op) + "))";
+        def(op, op.getResult(0),
+            "(" + addressSpace(t, op) + " uchar*)as_type<ulong>(" + shuffle(bits) + ")");
+        ptrElem[op.getResult(0)] = "uchar";
+        return !failed();
+      }
       if (t.isInteger(1))
         expr = shuffle("uchar(" + x + ")") + " != 0";
       else if (t.isBF16())
@@ -563,6 +592,214 @@ private:
     }
     unsupportedOp(op);
     return false;
+  }
+
+  // libdevice -------------------------------------------------------------
+  // `llvm.mtl.libdevice.__mtl_<function>_<dtypes>` calls (mtl_triton's
+  // libdevice module, math.erf, tt.mulhiui). Templates use $0, $1, ... for the
+  // arguments; a template naming an mtl_ function needs the math prelude.
+  // Floating-point arguments of fp16 or bf16 are computed in float.
+  static const llvm::StringMap<const char *> &libdeviceTable() {
+    static const llvm::StringMap<const char *> t = {
+        // integers; a _u32/_u64 key overrides for unsigned arguments
+        {"clz", "int(clz($0))"},
+        {"popc", "int(popcount($0))"},
+        {"ffs", "($0 == 0 ? 0 : int(ctz($0)) + 1)"},
+        {"brev", "reverse_bits($0)"},
+        {"mulhi", "mulhi($0, $1)"},
+        {"mulhi_u32", "as_type<int>(mulhi(as_type<uint>($0), as_type<uint>($1)))"},
+        {"mulhi_u64", "as_type<long>(mulhi(as_type<ulong>($0), as_type<ulong>($1)))"},
+        {"mul24", "mul24($0, $1)"},
+        {"mul24_u32", "as_type<int>(mul24(as_type<uint>($0), as_type<uint>($1)))"},
+        {"hadd", "hadd($0, $1)"},
+        {"hadd_u32", "as_type<int>(hadd(as_type<uint>($0), as_type<uint>($1)))"},
+        {"rhadd", "rhadd($0, $1)"},
+        {"rhadd_u32", "as_type<int>(rhadd(as_type<uint>($0), as_type<uint>($1)))"},
+        {"sad", "int(absdiff($0, $1) + as_type<uint>($2))"},
+        {"sad_u32", "as_type<int>(absdiff(as_type<uint>($0), as_type<uint>($1)) + as_type<uint>($2))"},
+        {"abs_i32", "abs($0)"},
+        {"abs_i64", "abs($0)"},
+        {"abs", "fabs($0)"},
+        // rounding and classification
+        {"floor", "floor($0)"},
+        {"ceil", "ceil($0)"},
+        {"trunc", "trunc($0)"},
+        {"round", "round($0)"},
+        {"rint", "rint($0)"},
+        {"nearbyint", "rint($0)"},
+        {"llrint", "long(rint($0))"},
+        {"llround", "long(round($0))"},
+        {"isnan", "int(isnan($0))"},
+        {"isinf", "int(isinf($0))"},
+        {"finitef", "int(isfinite($0))"},
+        {"signbit", "int(signbit($0))"},
+        {"ilogb", "ilogb($0)"},
+        {"logb", "mtl_logb($0)"},
+        {"saturatef", "saturate($0)"},
+        {"copysign", "copysign($0, $1)"},
+        {"nextafter", "nextafter($0, $1)"},
+        {"fdim", "fdim($0, $1)"},
+        {"fmod", "fmod($0, $1)"},
+        {"remainder", "mtl_remainder($0, $1)"},
+        {"ldexp", "ldexp($0, $1)"},
+        {"scalbn", "ldexp($0, $1)"},
+        // round-to-nearest arithmetic (Metal's own rounding)
+        {"add_rn", "$0 + $1"},
+        {"sub_rn", "$0 - $1"},
+        {"mul_rn", "$0 * $1"},
+        {"div_rn", "$0 / $1"},
+        {"rcp_rn", "1.0f / $0"},
+        {"sqrt_rn", "sqrt($0)"},
+        {"rsqrt_rn", "precise::rsqrt($0)"},
+        {"fma_rn", "fma($0, $1, $2)"},
+        {"fma", "fma($0, $1, $2)"},
+        {"fast_dividef", "fast::divide($0, $1)"},
+        // conversions
+        {"float2int_rn", "int(rint($0))"},
+        {"float2int_rz", "int($0)"},
+        {"float2int_rd", "int(floor($0))"},
+        {"float2int_ru", "int(ceil($0))"},
+        {"float2uint_rn", "as_type<int>(uint(rint($0)))"},
+        {"float2uint_rz", "as_type<int>(uint($0))"},
+        {"float2uint_rd", "as_type<int>(uint(floor($0)))"},
+        {"float2uint_ru", "as_type<int>(uint(ceil($0)))"},
+        {"float2ll_rn", "long(rint($0))"},
+        {"float2ll_rz", "long($0)"},
+        {"float2ll_rd", "long(floor($0))"},
+        {"float2ll_ru", "long(ceil($0))"},
+        {"float2ull_rn", "as_type<long>(ulong(rint($0)))"},
+        {"float2ull_rz", "as_type<long>(ulong($0))"},
+        {"float2ull_rd", "as_type<long>(ulong(floor($0)))"},
+        {"float2ull_ru", "as_type<long>(ulong(ceil($0)))"},
+        {"int2float_rn", "float($0)"},
+        {"uint2float_rn", "float(as_type<uint>($0))"},
+        {"ll2float_rn", "float($0)"},
+        {"ull2float_rn", "float(as_type<ulong>($0))"},
+        {"int_as_float", "as_type<float>($0)"},
+        {"uint_as_float", "as_type<float>($0)"},
+        {"float_as_int", "as_type<int>($0)"},
+        {"float_as_uint", "as_type<int>($0)"},
+        // powers, exponentials, logarithms
+        {"sqrt", "sqrt($0)"},
+        {"rsqrt", "precise::rsqrt($0)"},
+        {"cbrt", "mtl_cbrt($0)"},
+        {"rcbrt", "1.0f / mtl_cbrt($0)"},
+        {"exp", "precise::exp($0)"},
+        {"exp2", "precise::exp2($0)"},
+        {"exp10", "precise::exp10($0)"},
+        {"expm1", "mtl_expm1($0)"},
+        {"log", "precise::log($0)"},
+        {"log2", "precise::log2($0)"},
+        {"log10", "precise::log10($0)"},
+        {"log1p", "mtl_log1p($0)"},
+        {"pow", "precise::pow($0, $1)"},
+        {"pown", "mtl_pown($0, $1)"},
+        {"hypot", "mtl_hypot($0, $1)"},
+        {"rhypot", "1.0f / mtl_hypot($0, $1)"},
+        {"norm3d", "mtl_norm3d($0, $1, $2)"},
+        {"rnorm3d", "1.0f / mtl_norm3d($0, $1, $2)"},
+        {"norm4d", "mtl_norm4d($0, $1, $2, $3)"},
+        {"rnorm4d", "1.0f / mtl_norm4d($0, $1, $2, $3)"},
+        // trigonometric and hyperbolic
+        {"sin", "precise::sin($0)"},
+        {"cos", "precise::cos($0)"},
+        {"tan", "precise::tan($0)"},
+        {"sinpi", "precise::sinpi($0)"},
+        {"cospi", "precise::cospi($0)"},
+        {"asin", "precise::asin($0)"},
+        {"acos", "precise::acos($0)"},
+        {"atan", "precise::atan($0)"},
+        {"atan2", "precise::atan2($0, $1)"},
+        {"sinh", "precise::sinh($0)"},
+        {"cosh", "precise::cosh($0)"},
+        {"tanh", "precise::tanh($0)"},
+        {"asinh", "precise::asinh($0)"},
+        {"acosh", "precise::acosh($0)"},
+        {"atanh", "precise::atanh($0)"},
+        // fast variants
+        {"fast_sinf", "fast::sin($0)"},
+        {"fast_cosf", "fast::cos($0)"},
+        {"fast_tanf", "fast::tan($0)"},
+        {"fast_expf", "fast::exp($0)"},
+        {"fast_exp10f", "fast::exp10($0)"},
+        {"fast_logf", "fast::log($0)"},
+        {"fast_log2f", "fast::log2($0)"},
+        {"fast_log10f", "fast::log10($0)"},
+        {"fast_tanhf", "fast::tanh($0)"},
+        {"fast_powf", "fast::pow($0, $1)"},
+        // special functions (math prelude)
+        {"erf", "mtl_erf($0)"},
+        {"erfc", "mtl_erfc($0)"},
+        {"erfcx", "mtl_erfcx($0)"},
+        {"erfinv", "mtl_erfinv($0)"},
+        {"erfcinv", "mtl_erfcinv($0)"},
+        {"normcdf", "mtl_normcdf($0)"},
+        {"normcdfinv", "mtl_normcdfinv($0)"},
+        {"lgamma", "mtl_lgamma($0)"},
+        {"tgamma", "mtl_tgamma($0)"},
+        {"j0", "mtl_j0($0)"},
+        {"j1", "mtl_j1($0)"},
+        {"jn", "mtl_jn($0, $1)"},
+        {"y0", "mtl_y0($0)"},
+        {"y1", "mtl_y1($0)"},
+        {"yn", "mtl_yn($0, $1)"},
+        {"cyl_bessel_i0", "mtl_i0($0)"},
+        {"cyl_bessel_i1", "mtl_i1($0)"},
+    };
+    return t;
+  }
+
+  bool emitLibdevice(LLVM::CallIntrinsicOp op, StringRef symbol) {
+    StringRef fn = symbol;
+    if (!fn.consume_front("__mtl_")) {
+      unsupportedOp(op);
+      return false;
+    }
+    // Strip the argument dtypes; remember the first one.
+    static const llvm::StringSet<> dtypes = {"f32", "f16", "bf16", "i32",
+                                             "i64", "u32", "u64"};
+    std::string first;
+    while (true) {
+      auto [head, tail] = fn.rsplit('_');
+      if (tail.empty() || head.empty() || !dtypes.contains(tail))
+        break;
+      first = tail.str();
+      fn = head;
+    }
+    auto args = op.getArgs();
+    std::string key = fn.str();
+    if (key == "umulhi") // tt.mulhiui: the high half of an unsigned product
+      key = op.getResult(0).getType().isInteger(64) ? "mulhi_u64" : "mulhi_u32";
+    if (key == "pow" && args.size() == 2 && isa<IntegerType>(args[1].getType()))
+      key = "pown";
+    const auto &table = libdeviceTable();
+    auto it = table.find(key + "_" + first);
+    if (it == table.end())
+      it = table.find(key);
+    if (it == table.end()) {
+      fail(op, "mtl-triton: libdevice function '" + fn.str() +
+                   "' has no Metal implementation",
+           true);
+      return false;
+    }
+    std::string expr = it->second;
+    if (StringRef(expr).contains("mtl_"))
+      usesMathPrelude = true;
+    for (int i = int(args.size()) - 1; i >= 0; --i) {
+      Value a = args[i];
+      Type t = a.getType();
+      std::string v = (t.isF16() || t.isBF16()) ? "float(" + val(a) + ")"
+                                                : opnd(a);
+      std::string ph = "$" + std::to_string(i);
+      for (size_t at; (at = expr.find(ph)) != std::string::npos;)
+        expr.replace(at, ph.size(), v);
+    }
+    Type rt = op.getResult(0).getType();
+    std::string rty = typeName(rt, op);
+    if (rt.isF16() || rt.isBF16())
+      expr = rty + "(" + expr + ")";
+    def(op, op.getResult(0), expr);
+    return !failed();
   }
 
   // `llvm.intr.*` ops, by name.
@@ -640,8 +877,16 @@ private:
       return true;
     if (auto a = dyn_cast<LLVM::AddressOfOp>(op)) {
       if (a.getGlobalName() != "global_smem") {
-        unsupportedOp(op);
-        return false;
+        auto global = SymbolTable::lookupNearestSymbolFrom<LLVM::GlobalOp>(
+            op, a.getGlobalNameAttr());
+        auto text = global ? dyn_cast_if_present<StringAttr>(global.getValueOrNull())
+                           : StringAttr();
+        if (!text) {
+          unsupportedOp(op);
+          return false;
+        }
+        strings[a.getResult()] = text.getValue().str();
+        return true;
       }
       usesSmem = true;
       names[a.getResult()] = "mtl_smem";
@@ -714,20 +959,36 @@ private:
         std::string t = typeName(r.getType(), op);
         def(op, r, "as_type<" + t + ">(" + val(b.getArg()) + ")");
       }
-    } else if (auto g = dyn_cast<LLVM::GEPOp>(op))
+    } else if (auto g = dyn_cast<LLVM::GEPOp>(op)) {
+      if (auto it = strings.find(g.getBase()); it != strings.end()) {
+        strings[g.getResult()] = it->second;  // the string's first character
+        return true;
+      }
       return emitGEP(g);
+    }
+    else if (auto p = dyn_cast<LLVM::PtrToIntOp>(op))
+      // Pointers cross layouts through shared memory as 64-bit integers.
+      def(op, r, typeName(r.getType(), op) + "(ulong(" +
+                     ptrAs(p.getArg(), "uchar", op) + "))");
+    else if (auto p = dyn_cast<LLVM::IntToPtrOp>(op)) {
+      std::string space = addressSpace(r.getType(), op);
+      def(op, r, "(" + space + " uchar*)ulong(" + val(p.getArg()) + ")");
+      ptrElem[r] = "uchar";
+    }
     else if (auto l = dyn_cast<LLVM::LoadOp>(op)) {
-      if (l.getVolatile_() || l.getOrdering() != LLVM::AtomicOrdering::not_atomic) {
-        fail(op, "mtl-triton: atomic and volatile loads are not supported yet",
-             true);
+      if (l.getOrdering() != LLVM::AtomicOrdering::not_atomic)
+        return emitAtomicLoad(l);
+      if (l.getVolatile_()) {
+        unsupportedOp(op);
         return false;
       }
       std::string t = typeName(r.getType(), op);
       def(op, r, "*" + ptrAs(l.getAddr(), t, op));
     } else if (auto s = dyn_cast<LLVM::StoreOp>(op)) {
-      if (s.getVolatile_() || s.getOrdering() != LLVM::AtomicOrdering::not_atomic) {
-        fail(op, "mtl-triton: atomic and volatile stores are not supported yet",
-             true);
+      if (s.getOrdering() != LLVM::AtomicOrdering::not_atomic)
+        return emitAtomicStore(s);
+      if (s.getVolatile_()) {
+        unsupportedOp(op);
         return false;
       }
       std::string t = typeName(s.getValue().getType(), op);
@@ -742,6 +1003,13 @@ private:
       def(op, r, opnd(e.getVector()) + "[" + val(e.getPosition()) + "]");
     else if (auto c = dyn_cast<LLVM::CallIntrinsicOp>(op))
       return emitIntrinsicCall(c);
+    else if (auto a = dyn_cast<LLVM::AtomicRMWOp>(op))
+      return emitAtomicRMW(a);
+    else if (auto a = dyn_cast<LLVM::AtomicCmpXchgOp>(op))
+      return emitCmpXchg(a);
+    else if (auto f = dyn_cast<LLVM::FenceOp>(op)) {
+      line(fence(f.getSyncscope().value_or("")));
+    }
     else if (isa<LLVM::CallOp>(op)) {
       fail(op, "mtl-triton: calls to functions that were not inlined are "
                "not supported yet",
@@ -758,6 +1026,324 @@ private:
       return false;
     }
     return !failed();
+  }
+
+  // Debug buffer ----------------------------------------------------------
+  // A kernel that prints or asserts takes `device atomic_uint* mtl_debug`
+  // last. Words 0 to 15 are the header the launcher writes and reads: [0] the
+  // next free word, [1] the capacity in words, [2] records dropped because the
+  // buffer was full, [3] set by the first failing assert, which writes [4]
+  // its assert id, [5..7] the program id and [8] the thread. Records follow:
+  // the format id plus one, the thread, then the values (one word each, two
+  // for 64-bit values).
+  std::string stringArg(Operation *op, Value v) {
+    auto it = strings.find(v);
+    if (it == strings.end()) {
+      fail(op, "internal error: debug format is not a string constant", false);
+      return "";
+    }
+    std::string text = it->second;
+    while (!text.empty() && text.back() == '\0')
+      text.pop_back();
+    return text;
+  }
+
+  bool emitDebugPrint(LLVM::CallIntrinsicOp op, StringRef signs) {
+    auto args = op.getArgs();
+    std::string format = stringArg(op, args[0]);
+    std::string kinds;
+    SmallVector<std::string> words;
+    for (auto [i, v] : llvm::enumerate(args.drop_front())) {
+      Type t = v.getType();
+      bool isSigned = i < signs.size() && signs[i] == 's';
+      std::string x = val(v);
+      if (isa<LLVM::LLVMPointerType>(t)) {
+        kinds += 'p';
+        std::string bits = "ulong(" + ptrAs(v, "uchar", op) + ")";
+        words.push_back("uint(" + bits + ")");
+        words.push_back("uint(" + bits + " >> 32)");
+      } else if (isa<FloatType>(t)) {
+        kinds += 'f';
+        words.push_back("as_type<uint>(float(" + x + "))");
+      } else if (t.isInteger(64)) {
+        kinds += isSigned ? 'I' : 'U';
+        words.push_back("uint(as_type<ulong>(" + x + "))");
+        words.push_back("uint(as_type<ulong>(" + x + ") >> 32)");
+      } else if (auto it = dyn_cast<IntegerType>(t)) {
+        kinds += isSigned ? 'i' : 'u';
+        unsigned w = it.getWidth();
+        if (isSigned)
+          words.push_back("as_type<uint>(int(" + x + "))");
+        else
+          words.push_back(w == 1    ? "uint(" + x + ")"
+                          : w == 8  ? "uint(as_type<uchar>(" + x + "))"
+                          : w == 16 ? "uint(as_type<ushort>(" + x + "))"
+                                    : "as_type<uint>(" + x + ")");
+      } else {
+        unsupportedOp(op);
+        return false;
+      }
+    }
+    if (failed())
+      return false;
+    size_t id = 0;
+    while (id < result.debugFormats.size() &&
+           result.debugFormats[id] != std::make_pair(format, kinds))
+      ++id;
+    if (id == result.debugFormats.size())
+      result.debugFormats.emplace_back(format, kinds);
+    usesDebug = usesTid = true;
+    std::string size = std::to_string(words.size() + 2) + "u";
+    std::string at = fresh(nullptr);
+    line("uint " + at + " = atomic_fetch_add_explicit(mtl_debug, " + size +
+         ", memory_order_relaxed);");
+    line("if (" + at + " + " + size + " <= mtl_debug_capacity) {");
+    ++indent;
+    std::string rec = fresh(nullptr);
+    line("device uint* " + rec + " = (device uint*)mtl_debug + " + at + ";");
+    line(rec + "[0] = " + std::to_string(id + 1) + "u;");
+    line(rec + "[1] = mtl_tid;");
+    for (auto [i, w] : llvm::enumerate(words))
+      line(rec + "[" + std::to_string(i + 2) + "] = " + w + ";");
+    --indent;
+    line("} else {");
+    line("  atomic_fetch_add_explicit(mtl_debug + 2, 1u, memory_order_relaxed);");
+    line("}");
+    return true;
+  }
+
+  bool emitDebugAssert(LLVM::CallIntrinsicOp op) {
+    std::string text = stringArg(op, op.getArgs()[0]);
+    SmallVector<StringRef, 4> fields;
+    StringRef(text).split(fields, '\x1f');
+    if (failed() || fields.size() != 4) {
+      fail(op, "internal error: malformed assert message", false);
+      return false;
+    }
+    size_t id = result.debugAsserts.size();
+    result.debugAsserts.push_back(
+        {fields[0].str(), fields[1].str(), fields[2].str(), fields[3].str()});
+    usesDebug = usesTid = usesPid = true;
+    // The first failure in the launch records itself; a strong
+    // compare-exchange, so a spurious failure cannot lose it.
+    std::string e = fresh(nullptr);
+    line("uint " + e + " = 0u;");
+    line("while (!atomic_compare_exchange_weak_explicit(mtl_debug + 3, &" + e +
+         ", 1u, memory_order_relaxed, memory_order_relaxed) && " + e +
+         " == 0u) {}");
+    line("if (" + e + " == 0u) {");
+    line("  device uint* mtl_r = (device uint*)mtl_debug;");
+    line("  mtl_r[4] = " + std::to_string(id) +
+         "u; mtl_r[5] = mtl_pid.x; mtl_r[6] = mtl_pid.y; mtl_r[7] = mtl_pid.z;"
+         " mtl_r[8] = mtl_tid;");
+    line("}");
+    return true;
+  }
+
+  // Atomics ---------------------------------------------------------------
+  // Metal's atomics are relaxed only; acquire and release are seq_cst fences
+  // after and before the relaxed atomic, at the op's scope.
+  std::string fence(StringRef syncscope) {
+    return std::string("atomic_thread_fence(mem_flags::mem_device | "
+                       "mem_flags::mem_threadgroup, memory_order_seq_cst, ") +
+           (syncscope == "workgroup" ? "thread_scope_threadgroup"
+                                     : "thread_scope_device") +
+           ");";
+  }
+  static bool fenceBefore(LLVM::AtomicOrdering o) {
+    using O = LLVM::AtomicOrdering;
+    return o == O::release || o == O::acq_rel || o == O::seq_cst;
+  }
+  static bool fenceAfter(LLVM::AtomicOrdering o) {
+    using O = LLVM::AtomicOrdering;
+    return o == O::acquire || o == O::acq_rel || o == O::seq_cst;
+  }
+  // Writes `expr` (an atomic) between the fences its ordering needs, as the
+  // definition of `r` when `r` is used.
+  bool emitAtomic(Operation *op, Value r, const std::string &expr,
+                  LLVM::AtomicOrdering ordering, StringRef syncscope,
+                  std::string type = "") {
+    if (failed())
+      return false;
+    if (fenceBefore(ordering))
+      line(fence(syncscope));
+    if (r && !r.use_empty())
+      def(op, r, expr, type);
+    else
+      line(expr + ";");
+    if (fenceAfter(ordering))
+      line(fence(syncscope));
+    return !failed();
+  }
+  bool atomicError(Operation *op, const Twine &what) {
+    fail(op, "mtl-triton: " + what, true);
+    return false;
+  }
+  std::string relaxed(const std::string &fn, const std::string &ptr,
+                      const std::string &arg) {
+    return fn + "(" + ptr + (arg.empty() ? "" : ", " + arg) +
+           ", memory_order_relaxed)";
+  }
+
+  bool emitAtomicRMW(LLVM::AtomicRMWOp op) {
+    using B = LLVM::AtomicBinOp;
+    Value ptr = op.getPtr(), v = op.getVal(), r = op.getResult();
+    Type t = v.getType();
+    std::string space = addressSpace(ptr.getType(), op);
+    bool shared = space == "threadgroup";
+    unsigned bits = t.getIntOrFloatBitWidth();
+    B kind = op.getBinOp();
+    std::string ty = typeName(t, op), x = val(v), expr;
+    static const llvm::DenseMap<unsigned, const char *> fetchNames = {
+        {unsigned(B::add), "add"}, {unsigned(B::sub), "sub"},
+        {unsigned(B::_and), "and"}, {unsigned(B::_or), "or"},
+        {unsigned(B::_xor), "xor"}, {unsigned(B::max), "max"},
+        {unsigned(B::min), "min"},  {unsigned(B::umax), "max"},
+        {unsigned(B::umin), "min"}, {unsigned(B::fadd), "add"},
+        {unsigned(B::fsub), "sub"}, {unsigned(B::xchg), "xchg"}};
+    auto nameIt = fetchNames.find(unsigned(kind));
+    std::string fn = nameIt == fetchNames.end() ? "" : nameIt->second;
+    bool isUnsigned = kind == B::umax || kind == B::umin;
+    std::string opName = "atomic " + (fn.empty() ? std::string("op") : fn);
+
+    if (bits == 32 && t.isInteger() && !fn.empty() && kind != B::fadd &&
+        kind != B::fsub) {
+      std::string at = isUnsigned ? "atomic_uint" : "atomic_int";
+      std::string arg = isUnsigned ? "uint(" + x + ")" : x;
+      std::string call =
+          kind == B::xchg
+              ? relaxed("atomic_exchange_explicit", ptrAs(ptr, at, op), arg)
+              : relaxed("atomic_fetch_" + fn + "_explicit", ptrAs(ptr, at, op),
+                        arg);
+      expr = isUnsigned ? "int(" + call + ")" : call;
+    } else if (t.isF32() && (kind == B::fadd || kind == B::xchg)) {
+      if (kind == B::fadd && !shared)
+        expr = relaxed("atomic_fetch_add_explicit",
+                       ptrAs(ptr, "atomic_float", op), x);
+      else if (kind == B::fadd) {
+        usesAtomicHelpers = true;
+        expr = "mtl_rmw32<mtl_op_add<float>>(" + ptrAs(ptr, "float", op) +
+               ", " + x + ")";
+      } else
+        expr = "as_type<float>(" +
+               relaxed("atomic_exchange_explicit",
+                       ptrAs(ptr, "atomic_uint", op),
+                       "as_type<uint>(" + x + ")") +
+               ")";
+    } else if (bits == 16 && !fn.empty() && kind != B::fsub) {
+      // half, bfloat, short; unsigned max and min compare as ushort.
+      std::string et = isUnsigned ? "ushort" : ty;
+      bool floatOp = kind == B::fadd || kind == B::xchg;
+      bool intOp = t.isInteger() && kind != B::fadd;
+      if (!floatOp && !intOp)
+        return atomicError(op, opName + " on " + ty + " is not supported");
+      std::string opStruct =
+          "mtl_op_" + (kind == B::xchg ? std::string("xchg") : fn) + "<" + et +
+          ">";
+      std::string arg = isUnsigned ? "as_type<ushort>(" + x + ")" : x;
+      std::string call = "mtl_rmw16<" + opStruct + ">(" +
+                         ptrAs(ptr, et, op) + ", " + arg + ")";
+      usesAtomicHelpers = true;
+      expr = isUnsigned ? "as_type<" + ty + ">(" + call + ")" : call;
+    } else if (bits == 64 && t.isInteger()) {
+      if (!r.use_empty())
+        return atomicError(op, "a 64-bit atomic whose result is used is not "
+                               "supported (Metal's 64-bit atomics do not "
+                               "return the old value)");
+      if (kind == B::add || kind == B::_and || kind == B::_or ||
+          kind == B::_xor) {
+        usesAtomicHelpers = true;
+        expr = "mtl_" + fn + "64(" + ptrAs(ptr, "long", op) + ", " + x + ")";
+      } else if (isUnsigned) {
+        if (shared)
+          return atomicError(op, "64-bit atomic max and min on shared memory "
+                                 "are not supported");
+        if (!measuredFamily(family))
+          return atomicError(op, "64-bit atomic max and min are not supported "
+                                 "on " + family + " yet (measured on apple9 "
+                                 "only)");
+        expr = relaxed("atomic_" + fn + "_explicit",
+                       ptrAs(ptr, "atomic_ulong", op), "ulong(" + x + ")");
+      } else if (kind == B::max || kind == B::min)
+        return atomicError(op, "signed 64-bit atomic max and min are not "
+                               "supported (Metal has no signed 64-bit atomics)");
+      else
+        return atomicError(op, "64-bit atomic_xchg is not supported (Metal "
+                               "has no 64-bit exchange)");
+      return emitAtomic(op, Value(), expr, op.getOrdering(),
+                        op.getSyncscope().value_or(""));
+    } else {
+      return atomicError(op, opName + " on " + ty + " is not supported");
+    }
+    return emitAtomic(op, r, expr, op.getOrdering(),
+                      op.getSyncscope().value_or(""), ty);
+  }
+
+  bool emitCmpXchg(LLVM::AtomicCmpXchgOp op) {
+    Value ptr = op.getPtr(), r = op.getResult();
+    Type t = op.getVal().getType();
+    unsigned bits = t.getIntOrFloatBitWidth();
+    std::string ty = typeName(t, op), expr;
+    if (bits == 32 && t.isInteger()) {
+      usesAtomicHelpers = true;
+      expr = "mtl_cas(" + ptrAs(ptr, "atomic_int", op) + ", " +
+             val(op.getCmp()) + ", " + val(op.getVal()) + ")";
+    } else if (bits == 16 && t.isInteger()) {
+      usesAtomicHelpers = true;
+      expr = "mtl_cas16(" + ptrAs(ptr, "short", op) + ", " + val(op.getCmp()) +
+             ", " + val(op.getVal()) + ")";
+    } else {
+      return atomicError(op, "atomic_cas on " + ty + " is not supported");
+    }
+    if (fenceBefore(op.getSuccessOrdering()))
+      line(fence(op.getSyncscope().value_or("")));
+    std::string old = fresh(op);
+    line(ty + " " + old + " = " + expr + ";");
+    if (!r.use_empty())
+      def(op, r, "{" + old + ", " + old + " == " + opnd(op.getCmp()) + "}");
+    if (fenceAfter(op.getSuccessOrdering()))
+      line(fence(op.getSyncscope().value_or("")));
+    return !failed();
+  }
+
+  bool emitAtomicLoad(LLVM::LoadOp op) {
+    Value ptr = op.getAddr(), r = op.getResult();
+    Type t = r.getType();
+    std::string ty = typeName(t, op), expr;
+    unsigned bits = t.isIntOrFloat() ? t.getIntOrFloatBitWidth() : 0;
+    if (bits == 32) {
+      std::string load = relaxed("atomic_load_explicit",
+                                 ptrAs(ptr, "atomic_int", op), "");
+      expr = t.isInteger() ? load : "as_type<" + ty + ">(" + load + ")";
+    } else if (bits == 16 || bits == 8) {
+      usesAtomicHelpers = true;
+      expr = "mtl_load" + std::to_string(bits) + "(" + ptrAs(ptr, ty, op) + ")";
+    } else {
+      return atomicError(op, "atomic loads of " + ty + " are not supported "
+                             "(Metal's atomics are 32-bit)");
+    }
+    return emitAtomic(op, r, expr, op.getOrdering(),
+                      op.getSyncscope().value_or(""), ty);
+  }
+
+  bool emitAtomicStore(LLVM::StoreOp op) {
+    Value ptr = op.getAddr(), v = op.getValue();
+    Type t = v.getType();
+    std::string ty = typeName(t, op), expr;
+    unsigned bits = t.isIntOrFloat() ? t.getIntOrFloatBitWidth() : 0;
+    if (bits == 32) {
+      std::string x = t.isInteger() ? val(v) : "as_type<int>(" + val(v) + ")";
+      expr = relaxed("atomic_store_explicit", ptrAs(ptr, "atomic_int", op), x);
+    } else if (bits == 16 || bits == 8) {
+      usesAtomicHelpers = true;
+      expr = "mtl_rmw" + std::to_string(bits) + "<mtl_op_xchg<" + ty + ">>(" +
+             ptrAs(ptr, ty, op) + ", " + val(v) + ")";
+    } else {
+      return atomicError(op, "atomic stores of " + ty + " are not supported "
+                             "(Metal's atomics are 32-bit)");
+    }
+    return emitAtomic(op, Value(), expr, op.getOrdering(),
+                      op.getSyncscope().value_or(""));
   }
 
   // Insert chains --------------------------------------------------------
@@ -1047,13 +1633,12 @@ private:
   // null).
   bool emitBlocks(Block *block, Block *join) {
     auto unstructured = [&](Operation *op) {
-      // Branches that are not an if-then come from lowering a feature that
-      // is not supported yet (atomics, polling): name it if there is one.
+      // Branches that are not an if-then can come from lowering a feature
+      // that is not supported yet: name it if there is one.
       Operation *gap = nullptr;
       op->getParentOfType<LLVM::LLVMFuncOp>().walk([&](Operation *o) {
         auto c = dyn_cast<LLVM::CallIntrinsicOp>(o);
-        if (isa<LLVM::AtomicRMWOp, LLVM::AtomicCmpXchgOp>(o) ||
-            (c && c.getIntrin().starts_with("llvm.mtl.unsupported."))) {
+        if (c && c.getIntrin().starts_with("llvm.mtl.unsupported.")) {
           gap = o;
           return WalkResult::interrupt();
         }
@@ -1061,8 +1646,6 @@ private:
       });
       if (auto c = dyn_cast_if_present<LLVM::CallIntrinsicOp>(gap))
         emitIntrinsicCall(c);
-      else if (gap)
-        unsupportedOp(gap);
       else
         fail(op, "internal error: kernel has unstructured control flow", false);
       return false;
@@ -1170,6 +1753,18 @@ private:
     }
     if (!emitBlocks(&entry, nullptr))
       return false;
+    if (usesDebug) {
+      if (buffer + 1 > kMaxBuffers) {
+        fail(fn, "mtl-triton: the kernel has " + Twine(buffer) +
+                     " runtime arguments, and printing or asserting needs one "
+                     "more; Metal allows at most " + Twine(kMaxBuffers),
+             true);
+        return false;
+      }
+      params += (params.empty() ? "" : ",\n") + ("    device atomic_uint* mtl_debug [[buffer(" +
+                std::to_string(buffer) + ")]]");
+      result.debugBuffer = true;
+    }
     auto builtin = [&](bool used, const char *decl) {
       if (used)
         params += (params.empty() ? "" : ",\n") + std::string("    ") + decl;
@@ -1203,6 +1798,8 @@ PrintedKernel Printer::run() {
   result.name = sanitize(fn.getName());
   if (auto shared = mod->getAttrOfType<IntegerAttr>("ttg.shared"))
     result.sharedBytes = shared.getInt();
+  if (auto target = mod->getAttrOfType<StringAttr>("ttg.target"))
+    family = target.getValue().rsplit(':').second.str();
 
   std::string params;
   if (!emitKernel(fn, params))
@@ -1212,10 +1809,17 @@ PrintedKernel Printer::run() {
   out += "// Generated by mtl-triton from the Triton kernel '" + result.name +
          "'.\n";
   out += "#include <metal_stdlib>\nusing namespace metal;\n";
+  if (usesAtomicHelpers)
+    out += kAtomicPrelude;
+  // The math prelude's float-float arithmetic must not be contracted.
+  if (usesMathPrelude)
+    out += std::string("#pragma METAL fp contract(off)\n") + kMathPrelude;
   out += fpFusion ? "#pragma METAL fp contract(fast)\n\n"
                   : "#pragma METAL fp contract(off)\n\n";
   out += structDefs;
   out += "kernel void " + result.name + "(\n" + params + ") {\n";
+  if (usesDebug)
+    out += "  uint mtl_debug_capacity = ((device uint*)mtl_debug)[1];\n";
   if (usesSmem) {
     int64_t words = std::max<int64_t>(1, (result.sharedBytes + 15) / 16);
     out += "  threadgroup float4 mtl_smem_storage[" + std::to_string(words) +

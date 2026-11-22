@@ -69,7 +69,7 @@ strict = true
 files = ["src", "scripts", "tests"]
 
 [[tool.mypy.overrides]]
-module = ["triton", "triton.*"]
+module = ["triton", "triton.*", "scipy", "scipy.*", "mpmath"]
 ignore_missing_imports = true
 
 # Test modules define @triton.jit kernels, whose parameters Triton types, not
