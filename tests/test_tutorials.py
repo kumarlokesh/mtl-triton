@@ -70,7 +70,8 @@ def test_fused_softmax(device: str, dtype: torch.dtype, shape: tuple[int, int]) 
     out = softmax(x.to(device), device)
     ref = torch.softmax(x.double(), dim=1)
     ref_low = torch.softmax(x.float(), dim=1).to(dtype)
-    assert_close(out, ref, ref_low)
+    # A row's outputs span many orders of magnitude, so each is checked too.
+    assert_close(out, ref, ref_low, ulps=32)
 
 
 def layer_norm_forward(

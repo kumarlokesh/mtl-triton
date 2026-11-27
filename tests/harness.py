@@ -30,7 +30,7 @@ DEVICES = [
 # Compile-only target: an Apple9 GPU, the oldest family the GPU tier runs on.
 COMPILE_TARGET = GPUTarget("metal", "apple9", 32)
 
-FLOORS = {torch.float16: 1e-3, torch.bfloat16: 8e-3, torch.float32: 1e-5}
+FLOORS = {torch.float16: 1e-3, torch.bfloat16: 8e-3, torch.float32: 2e-6}
 
 
 def kernel_on(kernel: Any, device: str) -> Any:
@@ -55,10 +55,27 @@ def assert_exact(out: torch.Tensor, ref: torch.Tensor) -> None:
     )
 
 
-def assert_close(out: torch.Tensor, ref32: torch.Tensor, ref_low: torch.Tensor) -> None:
+def ulp(x: torch.Tensor, dtype: torch.dtype) -> torch.Tensor:
+    """The spacing of `dtype` at |x|, as float64 (that of the smallest normal
+    below it)."""
+    finfo = torch.finfo(dtype)
+    magnitude = x.double().abs().clamp(min=finfo.tiny)
+    return torch.exp2(torch.floor(torch.log2(magnitude))) * finfo.eps
+
+
+def assert_close(
+    out: torch.Tensor, ref32: torch.Tensor, ref_low: torch.Tensor, ulps: int | None = None
+) -> None:
     """err(kernel) <= 2 * err(ref_low) + floor[dtype], measured against ref32.
 
     NaN positions, and infinities with their sign, must match exactly.
+
+    With `ulps`, each element is also checked on its own:
+    |out - ref32| <= 2 |ref_low - ref32| + ulps units in the last place of the
+    output dtype at ref32. The rule above is set by the largest elements, so it
+    cannot see an error in an element orders of magnitude smaller. Use it for
+    outputs computed without cancellation whose elements span a wide range,
+    such as softmax.
     """
     floor = FLOORS[out.dtype]
     out32, ref32, low32 = out.cpu().float(), ref32.float(), ref_low.float()
@@ -73,6 +90,18 @@ def assert_close(out: torch.Tensor, ref32: torch.Tensor, ref_low: torch.Tensor) 
     err_low = (low32 - ref32)[finite].abs().max().item()
     bound = 2 * err_low + floor
     assert err_kernel <= bound, f"error {err_kernel:.3g} > bound {bound:.3g} ({out.dtype})"
+    if ulps is None:
+        return
+    ref64 = ref32.double()[finite]
+    excess = (out32.double()[finite] - ref64).abs() - 2 * (low32.double()[finite] - ref64).abs()
+    allowed = ulps * ulp(ref64, out.dtype)
+    bad = excess > allowed
+    if bad.any():
+        worst = int((excess / allowed).argmax())
+        raise AssertionError(
+            f"{int(bad.sum())} elements exceed {ulps} ulps; worst {out32[finite][worst]:.6g} "
+            f"against {ref64[worst]:.6g} ({out.dtype})"
+        )
 
 
 def compile_msl(
