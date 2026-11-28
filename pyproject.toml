@@ -45,6 +45,9 @@ conformance = [
     "numpy",
     "scipy>=1.7.1",
 ]
+bench = [
+    "mlx>=0.32.5",
+]
 
 [tool.uv]
 default-groups = ["dev", "triton-build", "conformance"]
@@ -73,10 +76,11 @@ module = ["triton", "triton.*", "scipy", "scipy.*", "mpmath"]
 ignore_missing_imports = true
 
 # Test modules define @triton.jit kernels, whose parameters Triton types, not
-# Python annotations.
+# Python annotations, and vendor Triton's tutorials, which are untyped.
 [[tool.mypy.overrides]]
 module = ["tests.*"]
 disallow_untyped_defs = false
+disallow_untyped_calls = false
 disallow_untyped_decorators = false
 disallow_incomplete_defs = false
 

@@ -15,6 +15,8 @@
 // being undefined behaviour in MSL's C++ rules.
 
 #include "MSLPrinter.h"
+
+#include <map>
 #include "Prelude.h"
 
 #include "mlir/Dialect/LLVMIR/LLVMDialect.h"
@@ -127,6 +129,8 @@ private:
   llvm::DenseMap<Value, std::string> ptrElem;
   llvm::DenseMap<Type, std::string> structNames;
   std::string structDefs;
+  // SIMD-group multiply-accumulate helpers, by input and accumulator type.
+  std::map<std::string, std::string> mmaHelpers;
   std::string body;
   int indent = 1;
   unsigned nextId = 0;
@@ -583,6 +587,30 @@ private:
       def(op, op.getResult(0), expr);
       return true;
     }
+    if (name == "mma") {
+      // One SIMD-group 8x8x8 multiply-accumulate. Each lane passes its two
+      // elements of A, B and C (the fragment layout the dot rewrite chose)
+      // and gets its two elements of the result.
+      Type in = cast<VectorType>(args[0].getType()).getElementType();
+      Type acc = cast<VectorType>(args[2].getType()).getElementType();
+      std::string a = typeName(in, op), c = typeName(acc, op);
+      std::string fn = "mtl_mma_" + a + "_" + c;
+      if (!mmaHelpers.count(fn))
+        mmaHelpers[fn] =
+            "inline " + c + "2 " + fn + "(" + a + "2 a, " + a + "2 b, " + c +
+            "2 c) {\n"
+            "  simdgroup_matrix<" + a + ", 8, 8> ma, mb;\n"
+            "  simdgroup_matrix<" + c + ", 8, 8> mc;\n"
+            "  ma.thread_elements()[0] = a[0]; ma.thread_elements()[1] = a[1];\n"
+            "  mb.thread_elements()[0] = b[0]; mb.thread_elements()[1] = b[1];\n"
+            "  mc.thread_elements()[0] = c[0]; mc.thread_elements()[1] = c[1];\n"
+            "  simdgroup_multiply_accumulate(mc, ma, mb, mc);\n"
+            "  return " + c + "2(mc.thread_elements()[0], mc.thread_elements()[1]);\n"
+            "}\n";
+      def(op, op.getResult(0),
+          fn + "(" + val(args[0]) + ", " + val(args[1]) + ", " + val(args[2]) + ")");
+      return !failed();
+    }
     if (name == "simd_ballot") {
       std::string t = typeName(op.getResult(0).getType(), op);
       def(op, op.getResult(0),
@@ -816,6 +844,8 @@ private:
         {"floor", {"floor", false}}, {"ceil", {"ceil", false}},
         {"trunc", {"trunc", false}}, {"round", {"round", false}},
         {"rint", {"rint", false}},   {"fma", {"fma", true}},
+        // fmuladd allows but does not require fusion; fma rounds once.
+        {"fmuladd", {"fma", true}},
         {"copysign", {"copysign", false}}, {"pow", {"pow", true}},
         {"smax", {"max", false}},    {"smin", {"min", false}}};
     auto it = fns.find(name);
@@ -933,6 +963,7 @@ private:
       def(op, r, binary(op, "*"));
     else if (isa<LLVM::FRemOp>(op))
       def(op, r, mathCall(op, "fmod", true));
+
     else if (isa<LLVM::FNegOp>(op))
       def(op, r, "-" + opnd(op->getOperand(0)));
     else if (auto c = dyn_cast<LLVM::ICmpOp>(op))
@@ -1816,6 +1847,10 @@ PrintedKernel Printer::run() {
     out += std::string("#pragma METAL fp contract(off)\n") + kMathPrelude;
   out += fpFusion ? "#pragma METAL fp contract(fast)\n\n"
                   : "#pragma METAL fp contract(off)\n\n";
+  for (auto &[name, body] : mmaHelpers)
+    out += body;
+  if (!mmaHelpers.empty())
+    out += "\n";
   out += structDefs;
   out += "kernel void " + result.name + "(\n" + params + ") {\n";
   if (usesDebug)

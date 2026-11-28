@@ -31,4 +31,15 @@ struct CompileResult {
 // `fpFusion`: Triton's enable_fp_fusion option.
 CompileResult compileTTGIR(const std::string &ttgir, bool fpFusion);
 
+struct RewriteResult {
+  bool ok = false;
+  std::string error;
+  std::string ttgir;
+  int matrixDots = 0;
+};
+
+// The dot rewrite that compileTTGIR starts with, for inspection: TTGIR text
+// in, TTGIR text out.
+RewriteResult rewriteDotsTTGIR(const std::string &ttgir);
+
 } // namespace mtl

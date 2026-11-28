@@ -9,22 +9,12 @@ from typing import Any
 import pytest
 import torch
 import triton
-import triton.language as tl
 from triton.backends.compiler import GPUTarget, Language
-from triton.compiler import ASTSource
 
 from mtl_triton.compiler import MetalBackend, MetalOptions, NotImplementedYetError
 from mtl_triton.driver import MetalDriver, MetalLauncher
 from tests.harness import COMPILE_TARGET, assert_exact, generator
 from tests.kernels import add_kernel
-
-
-@triton.jit
-def dot_kernel(a_ptr, b_ptr, c_ptr, N: tl.constexpr):
-    idx = tl.arange(0, N)
-    a = tl.load(a_ptr + idx[:, None] * N + idx[None, :])
-    b = tl.load(b_ptr + idx[:, None] * N + idx[None, :])
-    tl.store(c_ptr + idx[:, None] * N + idx[None, :], tl.dot(a, b))
 
 
 def test_backend_is_discovered() -> None:
@@ -65,14 +55,18 @@ def test_gluon_kernels_fail_with_a_clear_error() -> None:
         stages["glir"]("", {})  # type: ignore[operator]
 
 
-def test_dot_fails_with_a_clear_error() -> None:
-    src = ASTSource(
-        fn=dot_kernel,
-        signature={"a_ptr": "*fp32", "b_ptr": "*fp32", "c_ptr": "*fp32", "N": "constexpr"},
-        constexprs={"N": 16},
-    )
-    with pytest.raises(Exception, match="tl.dot is not supported yet"):
-        triton.compile(src, target=COMPILE_TARGET)
+def test_autotuner_times_with_the_backend_benchmarker() -> None:
+    from mtl_triton.testing import do_bench
+
+    assert MetalDriver().get_benchmarker() is do_bench
+
+
+def test_fragment_layout_matches_the_device() -> None:
+    from mtl_triton.driver import check_fragment_layout
+
+    if not torch.backends.mps.is_available():
+        pytest.skip("needs a Metal device")
+    check_fragment_layout()
 
 
 def test_cache_key_names_the_native_build() -> None:

@@ -306,12 +306,167 @@ def _libdevice_cases() -> dict[str, tuple[Any, dict[str, str], dict[str, Any]]]:
     return cases
 
 
+# tl.dot -----------------------------------------------------------------------
+
+
+@triton.jit
+def dot_kernel(
+    a,
+    b,
+    c,
+    M: tl.constexpr,
+    N: tl.constexpr,
+    K: tl.constexpr,
+    OUT: tl.constexpr,
+    TRANS_A: tl.constexpr,
+    TRANS_B: tl.constexpr,
+    ACC: tl.constexpr,
+):
+    """c = a @ b (+ c with ACC), each contiguous; with TRANS_A (TRANS_B) the
+    operand is stored transposed and loaded with tl.trans."""
+    m = tl.arange(0, M)
+    n = tl.arange(0, N)
+    k = tl.arange(0, K)
+    if TRANS_A:
+        x = tl.trans(tl.load(a + k[:, None] * M + m[None, :]))
+    else:
+        x = tl.load(a + m[:, None] * K + k[None, :])
+    if TRANS_B:
+        y = tl.trans(tl.load(b + n[:, None] * K + k[None, :]))
+    else:
+        y = tl.load(b + k[:, None] * N + n[None, :])
+    out = c + m[:, None] * N + n[None, :]
+    z = tl.dot(x, y, tl.load(out), out_dtype=OUT) if ACC else tl.dot(x, y, out_dtype=OUT)
+    tl.store(out, z)
+
+
+@triton.jit
+def dot_loop_kernel(a, b, c, M, N, K, BM: tl.constexpr, BN: tl.constexpr, BK: tl.constexpr):
+    """A tiled matmul with masked tails: the accumulator is carried through the
+    K loop."""
+    pm = tl.program_id(0)
+    pn = tl.program_id(1)
+    rm = pm * BM + tl.arange(0, BM)
+    rn = pn * BN + tl.arange(0, BN)
+    rk = tl.arange(0, BK)
+    acc = tl.full((BM, BN), 0, tl.float32)  # tl.zeros: not under the harness interpreter
+    for k0 in range(0, K, BK):
+        x = tl.load(
+            a + rm[:, None] * K + (k0 + rk)[None, :],
+            mask=(rm[:, None] < M) & ((k0 + rk)[None, :] < K),
+            other=0.0,
+        )
+        y = tl.load(
+            b + (k0 + rk)[:, None] * N + rn[None, :],
+            mask=((k0 + rk)[:, None] < K) & (rn[None, :] < N),
+            other=0.0,
+        )
+        acc = tl.dot(x, y, acc)
+    tl.store(c + rm[:, None] * N + rn[None, :], acc, mask=(rm[:, None] < M) & (rn[None, :] < N))
+
+
+@triton.jit
+def dot3d_kernel(
+    a, b, c, B: tl.constexpr, M: tl.constexpr, N: tl.constexpr, K: tl.constexpr, OUT: tl.constexpr
+):
+    """A batched (rank-3) dot."""
+    i = tl.arange(0, B)[:, None, None]
+    m = tl.arange(0, M)
+    n = tl.arange(0, N)
+    k = tl.arange(0, K)
+    x = tl.load(a + i * M * K + m[None, :, None] * K + k[None, None, :])
+    y = tl.load(b + i * K * N + k[None, :, None] * N + n[None, None, :])
+    tl.store(c + i * M * N + m[None, :, None] * N + n[None, None, :], tl.dot(x, y, out_dtype=OUT))
+
+
+DOT_TYPES = {"fp32": tl.float32, "fp16": tl.float16, "bf16": tl.bfloat16, "i8": tl.int8}
+
+
+def _dot_cases() -> dict[str, tuple[Any, dict[str, str], dict[str, Any]]]:
+    cases: dict[str, tuple[Any, dict[str, str], dict[str, Any]]] = {}
+    flags = {"TRANS_A": False, "TRANS_B": False, "ACC": False}
+    for name, out in [
+        ("fp32", "fp32"),
+        ("fp16", "fp32"),
+        ("bf16", "fp32"),
+        ("fp16", "fp16"),
+        ("i8", "i32"),
+    ]:
+        for m, n, k in [(16, 16, 16), (64, 32, 64), (1, 16, 16)]:
+            sig = {"a": f"*{name}", "b": f"*{name}", "c": f"*{out}"}
+            sig.update({x: "constexpr" for x in ("M", "N", "K", "OUT", *flags)})
+            consts = {
+                "M": m,
+                "N": n,
+                "K": k,
+                "OUT": DOT_TYPES.get(out, tl.int32),
+                **flags,
+            }
+            cases[f"dot_{name}_{out}_{m}x{n}x{k}"] = (dot_kernel, sig, consts)
+    cases["dot_fp16_trans_acc"] = (
+        dot_kernel,
+        {
+            "a": "*fp16",
+            "b": "*fp16",
+            "c": "*fp32",
+            **{x: "constexpr" for x in ("M", "N", "K", "OUT", *flags)},
+        },
+        {
+            "M": 32,
+            "N": 32,
+            "K": 32,
+            "OUT": tl.float32,
+            "TRANS_A": True,
+            "TRANS_B": True,
+            "ACC": True,
+        },
+    )
+    cases["dot_loop_fp16"] = (
+        dot_loop_kernel,
+        {
+            "a": "*fp16",
+            "b": "*fp16",
+            "c": "*fp32",
+            "M": "i32",
+            "N": "i32",
+            "K": "i32",
+            "BM": "constexpr",
+            "BN": "constexpr",
+            "BK": "constexpr",
+        },
+        {"BM": 64, "BN": 64, "BK": 32},
+    )
+    cases["dot3d_fp32"] = (
+        dot3d_kernel,
+        {
+            "a": "*fp32",
+            "b": "*fp32",
+            "c": "*fp32",
+            "B": "constexpr",
+            "M": "constexpr",
+            "N": "constexpr",
+            "K": "constexpr",
+            "OUT": "constexpr",
+        },
+        {"B": 2, "M": 16, "N": 16, "K": 16, "OUT": tl.float32},
+    )
+    cases["dot3d_fp16_fp16"] = (
+        dot3d_kernel,
+        {"a": "*fp16", "b": "*fp16", "c": "*fp16"}
+        | {x: "constexpr" for x in ("B", "M", "N", "K", "OUT")},
+        {"B": 2, "M": 32, "N": 32, "K": 64, "OUT": tl.float16},
+    )
+    return cases
+
+
 def _tutorial_cases() -> dict[str, tuple[Any, dict[str, str], dict[str, Any]]]:
     """The fused-softmax and layer-norm tutorial kernels (tests/test_tutorials.py)."""
     from tests.tutorial_kernels import (
+        _attn_fwd,
         _layer_norm_bwd_dwdb,
         _layer_norm_bwd_dx_fused,
         _layer_norm_fwd_fused,
+        matmul_kernel,
         softmax_kernel,
     )
 
@@ -379,6 +534,49 @@ def _tutorial_cases() -> dict[str, tuple[Any, dict[str, str], dict[str, Any]]]:
                 "BLOCK_SIZE_N": "constexpr",
             },
             {"BLOCK_SIZE_M": 32, "BLOCK_SIZE_N": 128},
+        )
+    cases["matmul_fp16"] = (
+        matmul_kernel.fn,
+        {
+            "a_ptr": "*fp16",
+            "b_ptr": "*fp16",
+            "c_ptr": "*fp16",
+            **{x: "i32" for x in ("M", "N", "K", "stride_am", "stride_ak", "stride_bk")},
+            **{x: "i32" for x in ("stride_bn", "stride_cm", "stride_cn")},
+            **{x: "constexpr" for x in ("BLOCK_SIZE_M", "BLOCK_SIZE_N", "BLOCK_SIZE_K")},
+            "GROUP_SIZE_M": "constexpr",
+            "ACTIVATION": "constexpr",
+        },
+        {
+            "BLOCK_SIZE_M": 64,
+            "BLOCK_SIZE_N": 64,
+            "BLOCK_SIZE_K": 64,
+            "GROUP_SIZE_M": 4,
+            "ACTIVATION": "leaky_relu",
+        },
+    )
+    for causal in (False, True):
+        cases[f"attention_fwd_{'causal' if causal else 'full'}"] = (
+            _attn_fwd.fn,
+            {
+                "sm_scale": "fp32",
+                "M": "*fp32",
+                "Z": "i32",
+                "H": "i32",
+                **{x: "*fp16" for x in ("desc_q", "desc_k", "desc_v", "desc_o")},
+                "N_CTX": "i32",
+                **{x: "constexpr" for x in ("HEAD_DIM", "BLOCK_M", "BLOCK_N", "FP8_OUTPUT")},
+                **{x: "constexpr" for x in ("STAGE", "warp_specialize", "IS_HOPPER")},
+            },
+            {
+                "HEAD_DIM": 64,
+                "BLOCK_M": 128,
+                "BLOCK_N": 64,
+                "FP8_OUTPUT": False,
+                "STAGE": 3 if causal else 1,
+                "warp_specialize": False,
+                "IS_HOPPER": False,
+            },
         )
     return cases
 
@@ -561,6 +759,7 @@ COMPILE_CASES: dict[str, tuple[Any, dict[str, str], dict[str, Any]]] = {
         {"BLOCK": 128},
     ),
     **_tutorial_cases(),
+    **_dot_cases(),
     **{
         f"atomic_use_result_{name}": (
             atomic_use_result_kernel,

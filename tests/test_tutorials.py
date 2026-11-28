@@ -1,5 +1,6 @@
-"""Triton's fused-softmax and layer-norm tutorial kernels, with the tutorials'
-own host code, against float64 CPU references, for shapes with tails.
+"""Triton's fused-softmax, layer-norm, matmul and fused-attention (forward)
+tutorial kernels, with the tutorials' own host code, against float64 CPU
+references, for shapes with tails.
 
 The tests run on mps (gpu tier). Their cpu (interpreter) cases skip: the
 harness's interpreter cannot run tl.max and tl.sum.
@@ -15,9 +16,12 @@ import triton
 
 from tests.harness import DEVICES, assert_close, generator, kernel_on
 from tests.tutorial_kernels import (
+    _attn_fwd,
     _layer_norm_bwd_dwdb,
     _layer_norm_bwd_dx_fused,
     _layer_norm_fwd_fused,
+    is_hopper,
+    matmul_kernel,
     softmax_kernel,
 )
 
@@ -207,3 +211,87 @@ def test_layer_norm(device: str, dtype: torch.dtype, shape: tuple[int, int]) -> 
     xhat32 = xhat32.float()
     assert_close(dw, dw64, grouped_sums(dy.float() * xhat32, group, dtype))
     assert_close(db, db64, grouped_sums(dy.float(), group, dtype))
+
+
+def matmul(a: torch.Tensor, b: torch.Tensor, activation: str = "") -> torch.Tensor:
+    """The matmul tutorial's host code; the kernel is autotuned over the
+    tutorial's configurations for GPUs other than CUDA ones."""
+    assert a.shape[1] == b.shape[0], "Incompatible dimensions"
+    assert a.is_contiguous(), "Matrix A must be contiguous"
+    M, K = a.shape
+    K, N = b.shape
+    c = torch.empty((M, N), device=a.device, dtype=torch.float16)
+
+    def grid(META: dict[str, int]) -> tuple[int]:
+        return (triton.cdiv(M, META["BLOCK_SIZE_M"]) * triton.cdiv(N, META["BLOCK_SIZE_N"]),)
+
+    matmul_kernel[grid](
+        a, b, c, M, N, K, a.stride(0), a.stride(1), b.stride(0), b.stride(1), c.stride(0),
+        c.stride(1), ACTIVATION=activation,
+    )  # fmt: skip
+    return c
+
+
+def leaky_relu(x: torch.Tensor) -> torch.Tensor:
+    return torch.where(x >= 0, x, 0.01 * x)
+
+
+@pytest.mark.parametrize("shape", [(512, 512, 512), (333, 257, 129)])
+@pytest.mark.parametrize("activation", ["", "leaky_relu"])
+def test_matmul(device: str, shape: tuple[int, int, int], activation: str) -> None:
+    if device == "cpu":
+        pytest.skip("the tutorial's autotuner launches on the GPU")
+    M, N, K = shape
+    g = generator(M + N + K)
+    a = (torch.rand((M, K), generator=g) - 0.5).half()
+    b = (torch.rand((K, N), generator=g) - 0.5).half()
+    out = matmul(a.to(device), b.to(device), activation)
+    act = leaky_relu if activation else (lambda x: x)
+    assert_close(out, act(a.double() @ b.double()), act(a.float() @ b.float()).half())
+
+
+def attention_forward(
+    q: torch.Tensor, k: torch.Tensor, v: torch.Tensor, causal: bool, sm_scale: float
+) -> torch.Tensor:
+    """The fused-attention tutorial's forward host code, through its branch for
+    GPUs without host tensor descriptors."""
+    HEAD_DIM_K = k.shape[-1]
+    o = torch.empty_like(q)
+    stage = 3 if causal else 1
+    M = torch.empty((q.shape[0], q.shape[1], q.shape[2]), device=q.device, dtype=torch.float32)
+
+    def grid(META: dict[str, int]) -> tuple[int, int, int]:
+        return (triton.cdiv(q.shape[2], META["BLOCK_M"]), q.shape[0] * q.shape[1], 1)
+
+    _attn_fwd[grid](
+        sm_scale, M, q.shape[0], q.shape[1], q, k, v, o, N_CTX=q.shape[2], HEAD_DIM=HEAD_DIM_K,
+        FP8_OUTPUT=False, STAGE=stage, warp_specialize=False, IS_HOPPER=is_hopper(),
+    )  # fmt: skip
+    return o
+
+
+def attention_reference(
+    q: torch.Tensor, k: torch.Tensor, v: torch.Tensor, causal: bool, sm_scale: float
+) -> torch.Tensor:
+    """The tutorial's reference, in the inputs' dtype on the CPU."""
+    n = q.shape[2]
+    p = torch.matmul(q, k.transpose(2, 3)) * sm_scale
+    if causal:
+        p[:, :, torch.tril(torch.ones((n, n))) == 0] = float("-inf")
+    p = torch.softmax(p.float(), dim=-1).to(q.dtype)
+    return torch.matmul(p, v)
+
+
+@pytest.mark.parametrize("n_ctx", [128, 384])
+@pytest.mark.parametrize("head_dim", [64, 128])
+@pytest.mark.parametrize("causal", [False, True])
+def test_fused_attention_forward(device: str, n_ctx: int, head_dim: int, causal: bool) -> None:
+    if device == "cpu":
+        pytest.skip("the tutorial's autotuner launches on the GPU")
+    g = generator(n_ctx + head_dim)
+    shape = (1, 2, n_ctx, head_dim)
+    q, k, v = ((torch.randn(shape, generator=g) * 0.5).half() for _ in range(3))
+    sm_scale = 0.5
+    out = attention_forward(q.to(device), k.to(device), v.to(device), causal, sm_scale)
+    ref64 = attention_reference(q.double(), k.double(), v.double(), causal, sm_scale)
+    assert_close(out, ref64, attention_reference(q, k, v, causal, sm_scale))

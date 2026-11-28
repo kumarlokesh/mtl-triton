@@ -1,5 +1,6 @@
 #include "Compile.h"
 
+#include "Dots.h"
 #include "Lowering.h"
 #include "MSLPrinter.h"
 
@@ -64,6 +65,11 @@ CompileResult compileTTGIR(const std::string &ttgir, bool fpFusion) {
     result.error = "could not parse the TTGIR from Triton:\n" + diagnostics;
     return result;
   }
+  std::string dotError;
+  if (failed(prepareDots(*mod, dotError))) {
+    result.error = "mtl-triton: " + dotError + "\n" + diagnostics;
+    return result;
+  }
   std::string stage;
   if (failed(lowerToLLVM(*mod, stage))) {
     // An op that no pattern lowers is a Triton feature without Metal support.
@@ -105,6 +111,38 @@ CompileResult compileTTGIR(const std::string &ttgir, bool fpFusion) {
   result.debugBuffer = printed.debugBuffer;
   result.debugFormats = std::move(printed.debugFormats);
   result.debugAsserts = std::move(printed.debugAsserts);
+  return result;
+}
+
+RewriteResult rewriteDotsTTGIR(const std::string &ttgir) {
+  RewriteResult result;
+  MLIRContext ctx(MLIRContext::Threading::DISABLED);
+  registerDialects(ctx);
+  std::string diagnostics;
+  ScopedDiagnosticHandler handler(&ctx, [&](Diagnostic &d) {
+    llvm::raw_string_ostream os(diagnostics);
+    os << d.getLocation() << ": " << d << "\n";
+    return success();
+  });
+  OwningOpRef<ModuleOp> mod = parseSourceString<ModuleOp>(ttgir, &ctx);
+  if (!mod) {
+    result.error = "could not parse the TTGIR from Triton:\n" + diagnostics;
+    return result;
+  }
+  int matrix = 0;
+  mod->walk([&](tt::DotOp) { ++matrix; });
+  if (failed(prepareDots(*mod, result.error)))
+    return result;
+  matrix = 0;
+  mod->walk([&](tt::DotOp d) {
+    matrix += isa<tt::gpu::LinearEncodingAttr>(d.getD().getType().getEncoding());
+  });
+  result.matrixDots = matrix;
+  llvm::raw_string_ostream os(result.ttgir);
+  OpPrintingFlags flags;
+  flags.assumeVerified();
+  mod->print(os, flags);
+  result.ok = true;
   return result;
 }
 

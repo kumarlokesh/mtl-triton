@@ -85,6 +85,50 @@ def _core_count() -> int:
     return cores
 
 
+# Which two elements of an 8x8 SIMD-group matrix each lane holds, as tl.dot's
+# matrix path lays out its operands and accumulators: lane l holds row
+# l1 + 2*l2 + 4*l4 and columns 2*l0 + 4*l3 and the next. Apple does not
+# document it, so it is measured on the device before such a kernel runs.
+def fragment_elements() -> list[tuple[int, int]]:
+    elements = []
+    for lane in range(32):
+        row = ((lane >> 1) & 1) + 2 * ((lane >> 2) & 1) + 4 * ((lane >> 4) & 1)
+        col = 2 * (lane & 1) + 4 * ((lane >> 3) & 1)
+        elements += [(row, col), (row, col + 1)]
+    return elements
+
+
+_FRAGMENT_PROBE = """#include <metal_stdlib>
+using namespace metal;
+kernel void probe(device const {t}* m [[buffer(0)]], device int* out [[buffer(1)]],
+                  uint lane [[thread_index_in_simdgroup]]) {{
+  simdgroup_matrix<{t}, 8, 8> a;
+  simdgroup_load(a, m, 8);
+  out[lane * 2] = int(float(a.thread_elements()[0]));
+  out[lane * 2 + 1] = int(float(a.thread_elements()[1]));
+}}"""
+
+
+@functools.cache
+def check_fragment_layout() -> None:
+    """Raises if this GPU's SIMD-group matrices hold their elements in other
+    lanes than tl.dot's matrix path assumes. Once per process."""
+    import torch
+
+    family = device_info()["family"]
+    for type_name, dtype in (("float", torch.float32), ("half", torch.float16)):
+        library = torch.mps.compile_shader(_FRAGMENT_PROBE.format(t=type_name))
+        matrix = torch.arange(64, dtype=torch.float32).to(dtype).to("mps")
+        out = torch.zeros(64, dtype=torch.int32, device="mps")
+        library.probe(matrix, out, threads=(32, 1, 1), group_size=(32, 1, 1))
+        got = [(v // 8, v % 8) for v in out.cpu().tolist()]
+        if got != fragment_elements():
+            raise NotImplementedYetError(
+                f"mtl-triton: tl.dot on SIMD-group matrices is not supported on {family}: "
+                f"its {type_name} matrix fragments are laid out differently"
+            )
+
+
 def kernel_n_regs(max_threads_per_threadgroup: int) -> int:
     """The register count reported for a compiled kernel.
 
@@ -122,6 +166,8 @@ class MetalUtils:
         import torch
 
         source = kernel.decode("utf-8") if isinstance(kernel, bytes) else kernel
+        if "simdgroup_multiply_accumulate" in source:
+            check_fragment_layout()
         try:
             library = torch.mps.compile_shader(source)
         except Exception as e:
@@ -307,9 +353,9 @@ class MetalDriver(DriverBase):  # type: ignore[misc]
             ) from None
 
     def get_benchmarker(self) -> Callable[..., Any]:
-        from triton.testing import do_bench
+        from mtl_triton.testing import do_bench
 
-        return do_bench  # type: ignore[no-any-return]
+        return do_bench
 
     def get_empty_cache_for_benchmark(self) -> Any:
         import torch

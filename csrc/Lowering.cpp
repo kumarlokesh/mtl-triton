@@ -9,6 +9,8 @@
 
 #include "Lowering.h"
 
+#include "Dots.h"
+
 #include "mlir/Conversion/ArithToLLVM/ArithToLLVM.h"
 #include "mlir/Conversion/LLVMCommon/TypeConverter.h"
 #include "mlir/Conversion/MathToLLVM/MathToLLVM.h"
@@ -35,6 +37,7 @@
 #include "triton/Conversion/TritonGPUToLLVM/Passes.h"
 #include "triton/Conversion/TritonGPUToLLVM/PatternTritonGPUOpToLLVM.h"
 #include "triton/Conversion/TritonGPUToLLVM/TargetInfoBase.h"
+#include "triton/Dialect/TritonGPU/IR/Attributes.h"
 #include "triton/Conversion/TritonGPUToLLVM/TypeConverter.h"
 #include "triton/Conversion/TritonGPUToLLVM/Utility.h"
 #include "triton/Dialect/Triton/IR/Dialect.h"
@@ -856,6 +859,8 @@ LogicalResult lowerToLLVM(ModuleOp mod, std::string &stage) {
   stage = "shared memory allocation";
   {
     PassManager pm(ctx);
+    // Matrix-path dots do not pass Triton's dot type inference (Dots.h).
+    pm.enableVerifier(false);
     pm.addPass(ttg::createAllocateSharedMemory());
     pm.addPass(ttg::createTritonGPUGlobalScratchAllocationPass());
     if (failed(pm.run(mod)))
@@ -932,6 +937,7 @@ LogicalResult lowerToLLVM(ModuleOp mod, std::string &stage) {
   patterns.add<ExternElementwiseConversion, MulhiUIConversion>(
       typeConverter, axisInfo, benefit + 1);
   patterns.add<ErfConversion>(typeConverter, benefit);
+  populateDotPatterns(typeConverter, patterns, benefit);
   // Above the shared atomic load, store and poll patterns.
   patterns.add<AtomicRMWOpConversion, AtomicCASOpConversion,
                AtomicLoadOpConversion, AtomicStoreOpConversion,

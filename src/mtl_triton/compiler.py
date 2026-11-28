@@ -58,7 +58,9 @@ class MetalOptions:
     supported_fp8_dtypes: tuple[str, ...] = ()
     deprecated_fp8_dot_operand_dtypes: tuple[str, ...] = ()
     default_dot_input_precision: str = "ieee"
-    allowed_dot_input_precisions: tuple[str, ...] = ("ieee",)
+    # fp32 dots are computed with fp32 products and accumulation, which meets
+    # every precision Triton can request.
+    allowed_dot_input_precisions: tuple[str, ...] = ("ieee", "tf32", "tf32x3", "bf16x3", "bf16x6")
     enable_fp_fusion: bool = True
     launch_cooperative_grid: bool = False
     max_num_imprecise_acc_default: int = 0
@@ -91,8 +93,10 @@ class MetalOptions:
         return hashlib.sha256(key.encode("utf-8")).hexdigest()
 
 
-def _dot_not_supported(*_args: Any, **_kwargs: Any) -> tuple[int, int, int]:
-    raise NotImplementedYetError("mtl-triton: tl.dot is not supported yet")
+def _min_dot_size(*_args: Any, **_kwargs: Any) -> tuple[int, int, int]:
+    # Dots that do not fit SIMD-group matrices take the FMA path, which
+    # handles any shape.
+    return (1, 1, 1)
 
 
 class MetalBackend(BaseBackend):  # type: ignore[misc]
@@ -130,7 +134,7 @@ class MetalBackend(BaseBackend):  # type: ignore[misc]
         return (metadata.num_warps, metadata.num_ctas, metadata.shared)
 
     def get_codegen_implementation(self, options: MetalOptions) -> dict[str, Callable[..., Any]]:
-        return {"min_dot_size": _dot_not_supported}
+        return {"min_dot_size": _min_dot_size}
 
     def get_module_map(self) -> dict[str, ModuleType]:
         from mtl_triton import libdevice

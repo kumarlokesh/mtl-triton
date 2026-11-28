@@ -46,7 +46,7 @@ set(MTL_BUILD_ID "${_triton_short}-${_src_short}")
 message(STATUS "mtl_triton._C build id: ${MTL_BUILD_ID}")
 
 # MLIR-side code: no RTTI or exceptions, like LLVM and Triton.
-add_library(mtl_lowering STATIC Compile.cpp Lowering.cpp MSLPrinter.cpp)
+add_library(mtl_lowering STATIC Compile.cpp Dots.cpp Lowering.cpp MSLPrinter.cpp)
 target_compile_options(mtl_lowering PRIVATE -fno-rtti -fno-exceptions)
 target_include_directories(mtl_lowering PRIVATE
   "${TRITON_SDK}/include" ${MLIR_INCLUDE_DIRS} ${LLVM_INCLUDE_DIRS})

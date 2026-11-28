@@ -14,6 +14,26 @@ NB_MODULE(_C, m) {
   m.attr("triton_sha") = MTL_TRITON_SHA;
 
   m.def(
+      "rewrite_dots",
+      [](const std::string &ttgir) {
+        mtl::RewriteResult r;
+        {
+          nb::gil_scoped_release release;
+          r = mtl::rewriteDotsTTGIR(ttgir);
+        }
+        nb::dict d;
+        d["ok"] = r.ok;
+        d["error"] = r.error;
+        d["ttgir"] = r.ttgir;
+        d["matrix_dots"] = r.matrixDots;
+        return d;
+      },
+      nb::arg("ttgir"),
+      "Give tl.dot ops their Metal layouts (TTGIR text in and out). Returns a "
+      "dict with ok, error, ttgir and matrix_dots (the dots that use "
+      "SIMD-group matrices).");
+
+  m.def(
       "compile_ttgir",
       [](const std::string &ttgir, bool enableFpFusion) {
         mtl::CompileResult r;

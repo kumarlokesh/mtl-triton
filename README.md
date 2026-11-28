@@ -3,13 +3,14 @@
 A Metal backend for [Triton](https://github.com/triton-lang/triton). The goal is
 to compile unmodified `@triton.jit` kernels and run them on Apple silicon GPUs.
 
-> **Status: early development.** Triton's vector-add and fused-softmax
-> tutorials run unmodified on the GPU, as does the layer-norm tutorial's
-> forward and backward pass. Supported: elementwise arithmetic in fp32, fp16,
-> bf16 and integers; reductions, scans, sorting and view ops; atomics;
-> `device_print` and `device_assert`; and most of libdevice. `tl.dot` and
-> attention come next. An unsupported feature fails at compile time with an
-> error that names it. [docs/metal-notes.md](docs/metal-notes.md) lists what
+> **Status: early development.** Triton's vector-add, fused-softmax,
+> layer-norm, matrix-multiplication and fused-attention (forward) tutorial
+> kernels run unmodified on the GPU, autotuned where the tutorials autotune.
+> Supported: elementwise arithmetic in fp32, fp16, bf16 and integers;
+> reductions, scans, sorting and view ops; `tl.dot` on the GPU's SIMD-group
+> matrices; atomics; `device_print` and `device_assert`; and most of libdevice.
+> Performance work comes next. An unsupported feature fails at compile time with
+> an error that names it. [docs/metal-notes.md](docs/metal-notes.md) lists what
 > differs from Triton on other GPUs.
 
 ## How it works
@@ -48,6 +49,15 @@ make test-gpu       # all tiers, including kernels on the GPU
 To see the generated MSL for a kernel, set `TRITON_KERNEL_DUMP=1` (it is
 written to `~/.triton/dump`), or read `kernel.asm["msl"]` from a compiled
 kernel.
+
+## Benchmarks
+
+`benchmarks/matmul.py` times Triton's matmul tutorial kernel against
+`torch.matmul` on MPS (and MLX, when it is installed), as a percentage of the
+GPU's measured peak. `results/` holds its result files, with the environment
+they were measured in. Kernels are timed with `mtl_triton.testing.do_bench`;
+[docs/metal-notes.md](docs/metal-notes.md) explains why not
+`triton.testing.do_bench`.
 
 ## License
 
