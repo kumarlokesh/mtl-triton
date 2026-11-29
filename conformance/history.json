@@ -1,0 +1,96 @@
+[
+ {
+  "generated": "2026-11-22T02:03:39Z",
+  "triton_tag": "v3.9.0",
+  "mtl_triton_git_sha": "a075471eca3d39818a93c80430c6c5bb9be581af",
+  "dirty": true,
+  "summary": {
+   "tests": 14490,
+   "passed": 5810,
+   "in_scope": 8162,
+   "in_scope_pass_rate": 0.7118,
+   "ran_pass_rate": 0.5216,
+   "categories": {
+    "crash": 17,
+    "cuda-only": 26,
+    "hardware": 1084,
+    "non-goal": 1857,
+    "passed": 5810,
+    "skipped": 3351,
+    "torch-mps": 10,
+    "unsupported": 2335
+   }
+  },
+  "recomputed": "categories reassigned from the committed file with today's rules"
+ },
+ {
+  "generated": "2026-11-22T12:57:03Z",
+  "triton_tag": "v3.9.0",
+  "mtl_triton_git_sha": "8827c3a99a4383b281c793fa6cd3a72039dbe6f0",
+  "dirty": true,
+  "summary": {
+   "tests": 14490,
+   "passed": 6617,
+   "in_scope": 7981,
+   "in_scope_pass_rate": 0.8291,
+   "ran_pass_rate": 0.594,
+   "categories": {
+    "crash": 6,
+    "cuda-only": 26,
+    "hardware": 1264,
+    "non-goal": 1858,
+    "passed": 6617,
+    "skipped": 3351,
+    "torch-mps": 10,
+    "unsupported": 1358
+   }
+  },
+  "recomputed": "categories reassigned from the committed file with today's rules"
+ },
+ {
+  "generated": "2026-11-28T12:00:47Z",
+  "triton_tag": "v3.9.0",
+  "mtl_triton_git_sha": "22929b23e18bdd555c2946fe1f5e4258cc746fe9",
+  "dirty": true,
+  "summary": {
+   "tests": 14490,
+   "passed": 7260,
+   "in_scope": 7962,
+   "in_scope_pass_rate": 0.9118,
+   "ran_pass_rate": 0.6518,
+   "categories": {
+    "crash": 6,
+    "cuda-only": 27,
+    "hardware": 1282,
+    "non-goal": 1858,
+    "passed": 7260,
+    "skipped": 3351,
+    "torch-mps": 10,
+    "unsupported": 696
+   }
+  },
+  "recomputed": "categories reassigned from the committed file with today's rules"
+ },
+ {
+  "generated": "2026-11-29T12:52:39Z",
+  "triton_tag": "v3.9.0",
+  "mtl_triton_git_sha": "eff421bf94d9db50a8956548b1eaa1d17a466094",
+  "dirty": true,
+  "summary": {
+   "tests": 14490,
+   "passed": 7265,
+   "in_scope": 7961,
+   "in_scope_pass_rate": 0.9126,
+   "ran_pass_rate": 0.6522,
+   "categories": {
+    "cuda-only": 28,
+    "hardware": 1281,
+    "non-goal": 1859,
+    "passed": 7265,
+    "skipped": 3351,
+    "torch-mps": 10,
+    "unsupported": 696
+   }
+  }
+ }
+]

@@ -79,7 +79,9 @@ class MetalOptions:
 
     def __post_init__(self) -> None:
         if self.num_warps <= 0 or self.num_warps & (self.num_warps - 1):
-            raise ValueError(f"num_warps must be a power of 2, got {self.num_warps}")
+            # AssertionError, as Triton's other backends raise (with `assert`,
+            # which this keeps under `python -O`).
+            raise AssertionError(f"num_warps must be a power of 2, got {self.num_warps}")
         if self.num_warps * WARP_SIZE > MAX_THREADS_PER_THREADGROUP:
             raise ValueError(
                 f"num_warps={self.num_warps} gives {self.num_warps * WARP_SIZE} threads per "

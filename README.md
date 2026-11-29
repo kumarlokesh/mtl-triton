@@ -9,7 +9,8 @@ to compile unmodified `@triton.jit` kernels and run them on Apple silicon GPUs.
 > Supported: elementwise arithmetic in fp32, fp16, bf16 and integers;
 > reductions, scans, sorting and view ops; `tl.dot` on the GPU's SIMD-group
 > matrices; atomics; `device_print` and `device_assert`; and most of libdevice.
-> Performance work comes next. An unsupported feature fails at compile time with
+> 91.3% of Triton's in-scope language tests pass ([conformance](conformance/README.md)).
+> An unsupported feature fails at compile time with
 > an error that names it. [docs/metal-notes.md](docs/metal-notes.md) lists what
 > differs from Triton on other GPUs.
 
@@ -50,12 +51,25 @@ To see the generated MSL for a kernel, set `TRITON_KERNEL_DUMP=1` (it is
 written to `~/.triton/dump`), or read `kernel.asm["msl"]` from a compiled
 kernel.
 
+## Conformance
+
+Triton's own language tests (`python/test/unit/language` at the pinned tag) run
+unmodified on the GPU with `make conformance`. On Triton 3.9.0, 7,265 of the
+7,961 in-scope tests pass (91.3%), with no wrong results; counting every test
+that ran, including those that need fp64, fp8 or CUDA, the rate is 65.2%.
+[conformance/README.md](conformance/README.md) has the method, the rates per
+test file, what fails and why, and the history since the first run.
+
 ## Benchmarks
 
-`benchmarks/matmul.py` times Triton's matmul tutorial kernel against
-`torch.matmul` on MPS (and MLX, when it is installed), as a percentage of the
-GPU's measured peak. `results/` holds its result files, with the environment
-they were measured in. Kernels are timed with `mtl_triton.testing.do_bench`;
+`make bench` measures the machine's ceilings (copy bandwidth and compute peaks)
+and times Triton's tutorial kernels (vector add, softmax, layer norm, matmul,
+fused attention) against PyTorch MPS and MLX. On an M4 Pro, memory-bound
+kernels reach the copy bandwidth (about 220 GB/s) except at wide rows, and
+matmul and attention reach about 70% of PyTorch's speed.
+[results/README.md](results/README.md) has the numbers, with the environment
+they were measured in. MLX is measured when it is installed
+(`uv sync --group bench`). Kernels are timed with `mtl_triton.testing.do_bench`;
 [docs/metal-notes.md](docs/metal-notes.md) explains why not
 `triton.testing.do_bench`.
 

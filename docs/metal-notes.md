@@ -79,6 +79,38 @@ for kernels under about 1 ms some event pairs cannot be read, which raises a
 Times near 8 µs measure launch overhead: back to back, a launch through
 `torch.mps.compile_shader` takes about that long.
 
+## Performance
+
+[results/README.md](../results/README.md) has the measured ceilings of the
+dev machine (an M4 Pro) and the tutorial kernels against PyTorch MPS and MLX.
+What it shows for writing kernels:
+
+- **Memory-bound kernels reach the copy bandwidth.** A Triton copy, vector add
+  and fused softmax run at the machine's measured copy bandwidth (about 220
+  GB/s on an M4 Pro, 81% of Apple's 273 GB/s), so judge a memory-bound kernel
+  against that, not the specification.
+- **Keep elements per thread small.** Apple GPUs have fewer registers per
+  thread than NVIDIA's. A block whose tensors give each thread more than about
+  16 fp32 elements (block size / (32 × `num_warps`)) spills, and throughput
+  falls steeply: the layer-norm tutorial's 16,384-wide block with 8 warps gives
+  64 per thread and runs at about a third of the copy bandwidth. The same
+  kernel with 16 warps, or a 4,096-wide block looping over the row, runs at the
+  copy bandwidth. fp16 and bf16 kernels, which compute in fp32 after loading,
+  slow down from about 8 elements per thread. `num_warps` can be up to 32.
+- **Matmul and attention stage operands through threadgroup memory.** The
+  tutorials' `tl.dot` kernels reach about 70% of PyTorch's and MLX's speed:
+  each K step copies the operand tiles through threadgroup memory with nothing
+  overlapping the copies, and the 32 KB of threadgroup memory limits tile
+  sizes.
+- **fp16 is not faster for compute.** The matrix hardware peaks at about the
+  same rate for fp32, fp16 and bf16 (see `tl.dot`); fp16 halves memory traffic
+  only.
+- **The first call costs compilation, once per machine.** Triton caches each
+  kernel's MSL on disk as on other GPUs, and macOS caches the compiled Metal
+  code, so a new process recompiles a cached kernel in about a millisecond. An
+  autotuned kernel still times its configurations in every new process, as on
+  other GPUs.
+
 ## `device_print` and `device_assert`
 
 Both work. They write to a buffer that is read after the kernel, so a kernel

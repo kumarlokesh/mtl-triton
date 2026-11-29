@@ -14,61 +14,16 @@ is installed (`uv add --group bench mlx`).
 from __future__ import annotations
 
 import argparse
-import datetime
-import json
-import sys
+import importlib.util
 from pathlib import Path
 from typing import Any
 
 import torch
 import triton
+from common import TORCH_TYPES, matrix_peak, stats, write_result
 
-ROOT = Path(__file__).resolve().parent.parent
-sys.path[:0] = [str(ROOT), str(ROOT / "scripts")]
-
-from env_report import report  # noqa: E402
-
-from mtl_triton.testing import do_bench  # noqa: E402
-from tests.tutorial_kernels import matmul_kernel  # noqa: E402
-
-DTYPES = {"fp16": torch.float16, "bf16": torch.bfloat16, "fp32": torch.float32}
-PEAK_PROBE = """#include <metal_stdlib>
-using namespace metal;
-kernel void peak(device float* out [[buffer(0)]], uint tid [[thread_position_in_grid]]) {{
-  simdgroup_matrix<{t}, 8, 8> a = simdgroup_matrix<{t}, 8, 8>({t}(0.001f * (tid & 7)));
-  simdgroup_matrix<{t}, 8, 8> b = simdgroup_matrix<{t}, 8, 8>({t}(1.0f));
-  simdgroup_float8x8 c[8];
-  for (int i = 0; i < 8; ++i) c[i] = simdgroup_float8x8(0.0f);
-  for (int it = 0; it < {iters}; ++it)
-    for (int i = 0; i < 8; ++i) simdgroup_multiply_accumulate(c[i], a, b, c[i]);
-  float s = 0;
-  for (int i = 0; i < 8; ++i) s += c[i].thread_elements()[0];
-  out[tid] = s;
-}}"""
-METAL_TYPES = {"fp16": "half", "bf16": "bfloat", "fp32": "float"}
-
-
-def stats(times: list[float]) -> dict[str, float]:
-    ordered = sorted(times)
-
-    def q(p: float) -> float:
-        return ordered[min(len(ordered) - 1, int(p * len(ordered)))]
-
-    return {"median_ms": q(0.5), "p10_ms": q(0.1), "p90_ms": q(0.9), "samples": len(times)}
-
-
-def measure_peak(dtype: str) -> float:
-    """TFLOP/s of SIMD-group-matrix multiply-accumulate with `dtype` inputs and
-    float accumulators, with no memory traffic."""
-    iters, groups = 4096, 16 * 256
-    lib = torch.mps.compile_shader(PEAK_PROBE.format(t=METAL_TYPES[dtype], iters=iters))
-    out = torch.zeros(groups * 256, device="mps")
-    times = do_bench(
-        lambda: lib.peak(out, threads=(groups * 256, 1, 1), group_size=(256, 1, 1)),
-        return_mode="all",
-    )
-    flops = groups * 256 * iters * 8 * 32  # 1,024 flops per 8x8x8 MMA, per 32 threads
-    return float(flops / (stats(times)["median_ms"] * 1e-3) / 1e12)
+from mtl_triton.testing import do_bench
+from tests.tutorial_kernels import matmul_kernel
 
 
 def triton_matmul(a: torch.Tensor, b: torch.Tensor, c: torch.Tensor) -> None:
@@ -84,7 +39,15 @@ def triton_matmul(a: torch.Tensor, b: torch.Tensor, c: torch.Tensor) -> None:
     )  # fmt: skip
 
 
+MLX_MIN_N = 2048
+
+
 def mlx_matmul(n: int, dtype: str) -> Any:
+    """MLX's matmul, timed with one wait per call (see benchmarks/kernels.py):
+    a lower bound on its throughput, close to the truth only for calls of a
+    millisecond or more, so smaller sizes are not timed."""
+    if n < MLX_MIN_N:
+        return None
     try:
         import mlx.core as mx
     except ImportError:
@@ -94,13 +57,9 @@ def mlx_matmul(n: int, dtype: str) -> Any:
     b = mx.random.normal((n, n)).astype(mdt)
     mx.eval(a, b)
 
-    def run() -> None:
-        mx.async_eval(mx.matmul(a, b))
-
-    # MLX runs on its own queue. Each call is queued without waiting, like the
-    # other implementations' launches, and a batch ends by waiting for MLX's
-    # queue rather than PyTorch's.
-    return lambda: do_bench(run, return_mode="all", synchronize=mx.synchronize)
+    return lambda: do_bench(
+        lambda: mx.eval(mx.matmul(a, b)), return_mode="all", synchronize=lambda: None
+    )
 
 
 def main() -> None:
@@ -110,9 +69,9 @@ def main() -> None:
     args = parser.parse_args()
     sizes = [512, 2048] if args.quick else [256, 512, 1024, 2048, 4096]
 
-    peaks = {d: measure_peak(d) for d in DTYPES}
+    peaks = {d: matrix_peak(d) for d in TORCH_TYPES}
     results = []
-    for dtype, tdt in DTYPES.items():
+    for dtype, tdt in TORCH_TYPES.items():
         for n in sizes:
             g = torch.Generator().manual_seed(n)
             a = torch.randn(n, n, generator=g).to(tdt).to("mps")
@@ -147,19 +106,12 @@ def main() -> None:
             )
             print(line, flush=True)
 
-    doc = {
-        "benchmark": "matmul",
-        "date": datetime.date.today().isoformat(),
-        "method": "mtl_triton.testing.do_bench: batches of back-to-back calls of at least "
-        "5 ms, wall clock, median of the samples, warm cache",
+    body = {
         "peak_tflops": peaks,
-        "mlx_installed": results[0]["mlx"] is not None,
-        "environment": report(),
-        "results": results,
+        "mlx_installed": importlib.util.find_spec("mlx") is not None,
+        "mlx_timing": f"one wait per call (a lower bound on MLX's throughput); N >= {MLX_MIN_N}",
     }
-    if args.out:
-        args.out.parent.mkdir(parents=True, exist_ok=True)
-        args.out.write_text(json.dumps(doc, indent=1) + "\n")
+    write_result(args.out, "matmul", {**body, "results": results})
     print("peak TFLOP/s:", {k: round(v, 2) for k, v in peaks.items()})
 
 

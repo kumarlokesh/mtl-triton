@@ -39,11 +39,16 @@ def test_options_accept_cuda_and_hip_launch_keywords() -> None:
 
 
 @pytest.mark.parametrize(
-    "bad",
-    [{"num_warps": 3}, {"num_warps": 64}, {"num_ctas": 2}],
+    ("bad", "error"),
+    [
+        # AssertionError, as Triton's other backends raise (test_num_warps_pow2).
+        ({"num_warps": 3}, AssertionError),
+        ({"num_warps": 64}, ValueError),
+        ({"num_ctas": 2}, ValueError),
+    ],
 )
-def test_options_reject_what_metal_cannot_run(bad: dict[str, int]) -> None:
-    with pytest.raises(ValueError):
+def test_options_reject_what_metal_cannot_run(bad: dict[str, int], error: type) -> None:
+    with pytest.raises(error):
         MetalOptions(**bad)  # type: ignore[arg-type]
 
 

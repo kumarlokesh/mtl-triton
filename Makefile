@@ -1,4 +1,4 @@
-.PHONY: sync build-triton build-ext fmt lint test test-gpu env
+.PHONY: sync build-triton build-ext fmt lint test test-gpu conformance bench env
 
 export UV_SYSTEM_CERTS := 1
 
@@ -29,6 +29,21 @@ test:
 # All three tiers; must pass before any result file is committed.
 test-gpu:
 	uv run --inexact pytest
+
+# Triton's language tests on the GPU (about 12 minutes), then the generated
+# summary, conformance/README.md.
+conformance:
+	uv run --inexact python scripts/conformance.py
+	uv run --inexact python scripts/conformance_report.py
+
+# The roofline and kernel benchmarks into results/, then results/README.md.
+bench:
+	uv run --inexact python benchmarks/roofline.py --out results/roofline-$(TODAY).json
+	uv run --inexact python benchmarks/kernels.py --out results/kernels-$(TODAY).json
+	uv run --inexact python benchmarks/matmul.py --out results/matmul-$(TODAY).json
+	uv run --inexact python benchmarks/report.py
+
+TODAY := $(shell date +%F)
 
 env:
 	uv run --inexact python scripts/env_report.py

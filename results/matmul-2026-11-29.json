@@ -1,0 +1,545 @@
+{
+ "benchmark": "matmul",
+ "date": "2026-11-29",
+ "method": "mtl_triton.testing.do_bench: batches of back-to-back calls of at least 5 ms, wall clock, median of the samples, warm cache",
+ "peak_tflops": {
+  "fp16": 6.2262660221108055,
+  "bf16": 6.086222643548206,
+  "fp32": 6.168186507301689
+ },
+ "mlx_installed": true,
+ "mlx_timing": "one wait per call (a lower bound on MLX's throughput); N >= 2048",
+ "results": [
+  {
+   "dtype": "fp16",
+   "M": 256,
+   "N": 256,
+   "K": 256,
+   "triton_config": {
+    "BLOCK_SIZE_M": 32,
+    "BLOCK_SIZE_N": 64,
+    "BLOCK_SIZE_K": 64,
+    "GROUP_SIZE_M": 6,
+    "matrix_instr_nonkdim": 16,
+    "num_warps": 8
+   },
+   "triton": {
+    "median_ms": 0.03161718723276863,
+    "p10_ms": 0.03102929667875287,
+    "p90_ms": 0.03208528505638242,
+    "samples": 13,
+    "tflops": 1.0612718883868195,
+    "pct_peak": 17.04507781418294
+   },
+   "torch_mps": {
+    "median_ms": 0.025946777441276936,
+    "p10_ms": 0.025515789275232237,
+    "p90_ms": 0.02634261363709811,
+    "samples": 16,
+    "tflops": 1.293202289800373,
+    "pct_peak": 20.7701098091205
+   },
+   "mlx": null
+  },
+  {
+   "dtype": "fp16",
+   "M": 512,
+   "N": 512,
+   "K": 512,
+   "triton_config": {
+    "BLOCK_SIZE_M": 64,
+    "BLOCK_SIZE_N": 32,
+    "BLOCK_SIZE_K": 64,
+    "GROUP_SIZE_M": 4,
+    "matrix_instr_nonkdim": 16,
+    "num_warps": 8
+   },
+   "triton": {
+    "median_ms": 0.08952214193413965,
+    "p10_ms": 0.08852343671605922,
+    "p90_ms": 0.09317187505075708,
+    "samples": 18,
+    "tflops": 2.998537012189506,
+    "pct_peak": 48.15947474041518
+   },
+   "torch_mps": {
+    "median_ms": 0.07161197663663188,
+    "p10_ms": 0.07116764027159661,
+    "p90_ms": 0.07434147664753255,
+    "samples": 11,
+    "tflops": 3.7484715351745566,
+    "pct_peak": 60.2041660581628
+   },
+   "mlx": null
+  },
+  {
+   "dtype": "fp16",
+   "M": 1024,
+   "N": 1024,
+   "K": 1024,
+   "triton_config": {
+    "BLOCK_SIZE_M": 64,
+    "BLOCK_SIZE_N": 32,
+    "BLOCK_SIZE_K": 64,
+    "GROUP_SIZE_M": 4,
+    "matrix_instr_nonkdim": 16,
+    "num_warps": 8
+   },
+   "triton": {
+    "median_ms": 0.550979188119527,
+    "p10_ms": 0.5500286279129796,
+    "p90_ms": 0.5708098760806024,
+    "samples": 12,
+    "tflops": 3.8975767039936446,
+    "pct_peak": 62.59894277167911
+   },
+   "torch_mps": {
+    "median_ms": 0.3951015678467229,
+    "p10_ms": 0.38665624742861837,
+    "p90_ms": 0.4134791233809665,
+    "samples": 16,
+    "tflops": 5.435269871753844,
+    "pct_peak": 87.295818271369
+   },
+   "mlx": null
+  },
+  {
+   "dtype": "fp16",
+   "M": 2048,
+   "N": 2048,
+   "K": 2048,
+   "triton_config": {
+    "BLOCK_SIZE_M": 64,
+    "BLOCK_SIZE_N": 64,
+    "BLOCK_SIZE_K": 64,
+    "GROUP_SIZE_M": 6,
+    "matrix_instr_nonkdim": 16,
+    "num_warps": 8
+   },
+   "triton": {
+    "median_ms": 4.132541478611529,
+    "p10_ms": 4.121541453059763,
+    "p90_ms": 4.31372900493443,
+    "samples": 12,
+    "tflops": 4.157216394055935,
+    "pct_peak": 66.76901339089541
+   },
+   "torch_mps": {
+    "median_ms": 2.9532290063798428,
+    "p10_ms": 2.9342289781197906,
+    "p90_ms": 3.1270625186152756,
+    "samples": 17,
+    "tflops": 5.81731695946587,
+    "pct_peak": 93.4318729525422
+   },
+   "mlx": {
+    "median_ms": 3.041062504053116,
+    "p10_ms": 3.0234585283324122,
+    "p90_ms": 3.102979506365955,
+    "samples": 17,
+    "tflops": 5.649298283446243,
+    "pct_peak": 90.73332657782969
+   }
+  },
+  {
+   "dtype": "fp16",
+   "M": 4096,
+   "N": 4096,
+   "K": 4096,
+   "triton_config": {
+    "BLOCK_SIZE_M": 64,
+    "BLOCK_SIZE_N": 64,
+    "BLOCK_SIZE_K": 64,
+    "GROUP_SIZE_M": 6,
+    "matrix_instr_nonkdim": 16,
+    "num_warps": 8
+   },
+   "triton": {
+    "median_ms": 32.15937502682209,
+    "p10_ms": 32.08337491378188,
+    "p90_ms": 32.18412504065782,
+    "samples": 10,
+    "tflops": 4.2736823510211535,
+    "pct_peak": 68.63957202991956
+   },
+   "torch_mps": {
+    "median_ms": 23.184791090898216,
+    "p10_ms": 22.810208960436285,
+    "p90_ms": 23.25550001114607,
+    "samples": 10,
+    "tflops": 5.927978946765459,
+    "pct_peak": 95.20921408937453
+   },
+   "mlx": {
+    "median_ms": 23.048667004331946,
+    "p10_ms": 22.738541942089796,
+    "p90_ms": 23.089166032150388,
+    "samples": 10,
+    "tflops": 5.962989245589285,
+    "pct_peak": 95.7715141693823
+   }
+  },
+  {
+   "dtype": "bf16",
+   "M": 256,
+   "N": 256,
+   "K": 256,
+   "triton_config": {
+    "BLOCK_SIZE_M": 64,
+    "BLOCK_SIZE_N": 32,
+    "BLOCK_SIZE_K": 64,
+    "GROUP_SIZE_M": 4,
+    "matrix_instr_nonkdim": 16,
+    "num_warps": 8
+   },
+   "triton": {
+    "median_ms": 0.027949054583586985,
+    "p10_ms": 0.027350421532901237,
+    "p90_ms": 0.031413738270202884,
+    "samples": 14,
+    "tflops": 1.2005569597944383,
+    "pct_peak": 19.72581402468257
+   },
+   "torch_mps": {
+    "median_ms": 0.025943687433027662,
+    "p10_ms": 0.025405437554582022,
+    "p90_ms": 0.026940105726680486,
+    "samples": 16,
+    "tflops": 1.2933563159292254,
+    "pct_peak": 21.25055870738261
+   },
+   "mlx": null
+  },
+  {
+   "dtype": "bf16",
+   "M": 512,
+   "N": 512,
+   "K": 512,
+   "triton_config": {
+    "BLOCK_SIZE_M": 32,
+    "BLOCK_SIZE_N": 64,
+    "BLOCK_SIZE_K": 64,
+    "GROUP_SIZE_M": 6,
+    "matrix_instr_nonkdim": 16,
+    "num_warps": 8
+   },
+   "triton": {
+    "median_ms": 0.08772851469984744,
+    "p10_ms": 0.08621157758170739,
+    "p90_ms": 0.09258007776224986,
+    "samples": 18,
+    "tflops": 3.0598427081367974,
+    "pct_peak": 50.274905920184025
+   },
+   "torch_mps": {
+    "median_ms": 0.07080826617311686,
+    "p10_ms": 0.06952017884032102,
+    "p90_ms": 0.07158365679060807,
+    "samples": 12,
+    "tflops": 3.7910186268889956,
+    "pct_peak": 62.28853015930535
+   },
+   "mlx": null
+  },
+  {
+   "dtype": "bf16",
+   "M": 1024,
+   "N": 1024,
+   "K": 1024,
+   "triton_config": {
+    "BLOCK_SIZE_M": 64,
+    "BLOCK_SIZE_N": 32,
+    "BLOCK_SIZE_K": 64,
+    "GROUP_SIZE_M": 4,
+    "matrix_instr_nonkdim": 16,
+    "num_warps": 8
+   },
+   "triton": {
+    "median_ms": 0.5510911287274212,
+    "p10_ms": 0.5502734347828664,
+    "p90_ms": 0.571283875615336,
+    "samples": 12,
+    "tflops": 3.8967850071529297,
+    "pct_peak": 64.02633021129742
+   },
+   "torch_mps": {
+    "median_ms": 0.3907343780156225,
+    "p10_ms": 0.3883125027641654,
+    "p90_ms": 0.4091379960300401,
+    "samples": 16,
+    "tflops": 5.496019211071667,
+    "pct_peak": 90.30263158213259
+   },
+   "mlx": null
+  },
+  {
+   "dtype": "bf16",
+   "M": 2048,
+   "N": 2048,
+   "K": 2048,
+   "triton_config": {
+    "BLOCK_SIZE_M": 64,
+    "BLOCK_SIZE_N": 64,
+    "BLOCK_SIZE_K": 64,
+    "GROUP_SIZE_M": 6,
+    "matrix_instr_nonkdim": 16,
+    "num_warps": 8
+   },
+   "triton": {
+    "median_ms": 4.129750013817102,
+    "p10_ms": 4.121333477087319,
+    "p90_ms": 4.289812466595322,
+    "samples": 12,
+    "tflops": 4.160026424485863,
+    "pct_peak": 68.35153210991652
+   },
+   "torch_mps": {
+    "median_ms": 2.9501874814741313,
+    "p10_ms": 2.9366250382736325,
+    "p90_ms": 3.112875041551888,
+    "samples": 17,
+    "tflops": 5.823314379808727,
+    "pct_peak": 95.68027199895194
+   },
+   "mlx": {
+    "median_ms": 3.044750017579645,
+    "p10_ms": 3.028187493328005,
+    "p90_ms": 3.0943540041334927,
+    "samples": 17,
+    "tflops": 5.642456387160726,
+    "pct_peak": 92.70867527565883
+   }
+  },
+  {
+   "dtype": "bf16",
+   "M": 4096,
+   "N": 4096,
+   "K": 4096,
+   "triton_config": {
+    "BLOCK_SIZE_M": 64,
+    "BLOCK_SIZE_N": 64,
+    "BLOCK_SIZE_K": 64,
+    "GROUP_SIZE_M": 6,
+    "matrix_instr_nonkdim": 16,
+    "num_warps": 8
+   },
+   "triton": {
+    "median_ms": 32.110000029206276,
+    "p10_ms": 32.067707972601056,
+    "p90_ms": 32.23999997135252,
+    "samples": 10,
+    "tflops": 4.280253919246021,
+    "pct_peak": 70.32693626125179
+   },
+   "torch_mps": {
+    "median_ms": 23.18720892071724,
+    "p10_ms": 22.79812505003065,
+    "p90_ms": 23.27137510292232,
+    "samples": 10,
+    "tflops": 5.927360810951311,
+    "pct_peak": 97.38981233679812
+   },
+   "mlx": {
+    "median_ms": 23.076624958775938,
+    "p10_ms": 22.765625035390258,
+    "p90_ms": 23.137332987971604,
+    "samples": 10,
+    "tflops": 5.955764923056158,
+    "pct_peak": 97.8565075888188
+   }
+  },
+  {
+   "dtype": "fp32",
+   "M": 256,
+   "N": 256,
+   "K": 256,
+   "triton_config": {
+    "BLOCK_SIZE_M": 64,
+    "BLOCK_SIZE_N": 32,
+    "BLOCK_SIZE_K": 64,
+    "GROUP_SIZE_M": 4,
+    "matrix_instr_nonkdim": 16,
+    "num_warps": 8
+   },
+   "triton": {
+    "median_ms": 0.0328631213051267,
+    "p10_ms": 0.030300128855742514,
+    "p90_ms": 0.033607093882892514,
+    "samples": 13,
+    "tflops": 1.0210360631436874,
+    "pct_peak": 16.553261836927593
+   },
+   "torch_mps": {
+    "median_ms": 0.029321452984731877,
+    "p10_ms": 0.027925128961214796,
+    "p90_ms": 0.032335289233742515,
+    "samples": 14,
+    "tflops": 1.1443645721606055,
+    "pct_peak": 18.552690824214633
+   },
+   "mlx": null
+  },
+  {
+   "dtype": "fp32",
+   "M": 512,
+   "N": 512,
+   "K": 512,
+   "triton_config": {
+    "BLOCK_SIZE_M": 32,
+    "BLOCK_SIZE_N": 32,
+    "BLOCK_SIZE_K": 64,
+    "GROUP_SIZE_M": 6,
+    "matrix_instr_nonkdim": 16,
+    "num_warps": 8
+   },
+   "triton": {
+    "median_ms": 0.1058808593370486,
+    "p10_ms": 0.10550846855039708,
+    "p90_ms": 0.11015234304068144,
+    "samples": 15,
+    "tflops": 2.535259514144047,
+    "pct_peak": 41.10218637427538
+   },
+   "torch_mps": {
+    "median_ms": 0.07756705508654704,
+    "p10_ms": 0.07689421090617543,
+    "p90_ms": 0.0797021484686411,
+    "samples": 11,
+    "tflops": 3.460689021911269,
+    "pct_peak": 56.10545365018751
+   },
+   "mlx": null
+  },
+  {
+   "dtype": "fp32",
+   "M": 1024,
+   "N": 1024,
+   "K": 1024,
+   "triton_config": {
+    "BLOCK_SIZE_M": 32,
+    "BLOCK_SIZE_N": 32,
+    "BLOCK_SIZE_K": 64,
+    "GROUP_SIZE_M": 6,
+    "matrix_instr_nonkdim": 16,
+    "num_warps": 8
+   },
+   "triton": {
+    "median_ms": 0.6947343645151705,
+    "p10_ms": 0.6915417470736429,
+    "p90_ms": 0.7327656203415245,
+    "samples": 18,
+    "tflops": 3.0910859713966357,
+    "pct_peak": 50.11336748228209
+   },
+   "torch_mps": {
+    "median_ms": 0.4304426911403425,
+    "p10_ms": 0.4289531207177788,
+    "p90_ms": 0.44994787458563223,
+    "samples": 15,
+    "tflops": 4.989011759755561,
+    "pct_peak": 80.88295893533275
+   },
+   "mlx": null
+  },
+  {
+   "dtype": "fp32",
+   "M": 2048,
+   "N": 2048,
+   "K": 2048,
+   "triton_config": {
+    "BLOCK_SIZE_M": 64,
+    "BLOCK_SIZE_N": 64,
+    "BLOCK_SIZE_K": 64,
+    "GROUP_SIZE_M": 6,
+    "matrix_instr_nonkdim": 16,
+    "num_warps": 8
+   },
+   "triton": {
+    "median_ms": 5.3189999889582396,
+    "p10_ms": 5.26479200925678,
+    "p90_ms": 5.607333034276962,
+    "samples": 19,
+    "tflops": 3.2299058506606215,
+    "pct_peak": 52.363945980510955
+   },
+   "torch_mps": {
+    "median_ms": 3.239104524254799,
+    "p10_ms": 3.2277500140480697,
+    "p90_ms": 3.362895513419062,
+    "samples": 16,
+    "tflops": 5.303894658340013,
+    "pct_peak": 85.98790993205935
+   },
+   "mlx": {
+    "median_ms": 3.4103540237993,
+    "p10_ms": 3.386375028640032,
+    "p90_ms": 3.5627290490083396,
+    "samples": 15,
+    "tflops": 5.037561808571648,
+    "pct_peak": 81.67006303405958
+   }
+  },
+  {
+   "dtype": "fp32",
+   "M": 4096,
+   "N": 4096,
+   "K": 4096,
+   "triton_config": {
+    "BLOCK_SIZE_M": 64,
+    "BLOCK_SIZE_N": 64,
+    "BLOCK_SIZE_K": 64,
+    "GROUP_SIZE_M": 6,
+    "matrix_instr_nonkdim": 16,
+    "num_warps": 8
+   },
+   "triton": {
+    "median_ms": 39.849875029176474,
+    "p10_ms": 39.74466596264392,
+    "p90_ms": 40.11837497819215,
+    "samples": 10,
+    "tflops": 3.448918054858961,
+    "pct_peak": 55.914620136343956
+   },
+   "torch_mps": {
+    "median_ms": 25.366540998220444,
+    "p10_ms": 25.01120907254517,
+    "p90_ms": 25.433250004425645,
+    "samples": 10,
+    "tflops": 5.418119619921449,
+    "pct_peak": 87.83975020060862
+   },
+   "mlx": {
+    "median_ms": 25.951334042474627,
+    "p10_ms": 25.660500046797097,
+    "p90_ms": 26.90225001424551,
+    "samples": 10,
+    "tflops": 5.2960265259216825,
+    "pct_peak": 85.86035003404042
+   }
+  }
+ ],
+ "environment": {
+  "macos_version": "27.2.1",
+  "macos_build": "26B131",
+  "chip": "Apple M4 Pro",
+  "gpu_name": "Apple M4 Pro",
+  "gpu_cores": 16,
+  "metal_support": "Metal 4",
+  "gpu_family": "apple9",
+  "mtl_triton_build_id": "b7ddcf86-76473a3eda4e69b0",
+  "developer_dir": "/Applications/Xcode.app/Contents/Developer",
+  "xcode_version": "Xcode 27.2",
+  "metal_compiler_version": null,
+  "power_source": "AC Power",
+  "power_mode": 2,
+  "low_power_mode": false,
+  "python": "3.12.16",
+  "torch": "2.14.1",
+  "triton": "3.9.0+gitb7ddcf86",
+  "triton_git_sha": "b7ddcf86c095de79527ba3098503e73158bb94bd",
+  "pytorch_mps_fast_math": null,
+  "mtl_triton_version": "0.0.0",
+  "mtl_triton_git_sha": "eff421bf94d9db50a8956548b1eaa1d17a466094",
+  "dirty": true
+ }
+}

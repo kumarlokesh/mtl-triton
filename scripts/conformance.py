@@ -5,19 +5,29 @@ its own pytest subprocess with `--device mps`, a per-test timeout, and a time
 limit for the file, so a hang or a crash loses only the rest of that file. The
 tests are run unmodified, with their own assertions and tolerances.
 
-Every test gets a status and, unless it passed, a category:
+Every test gets one category, the first whose rule matches, in this order.
+The first six are out of scope: the in-scope pass rate leaves them out of its
+denominator.
 
   passed
   skipped            the test skipped itself (its reason is kept)
-  unsupported        a feature mtl-triton does not support yet (a named error)
-  hardware           something Apple GPUs do not have (fp64, in kernels or in MPS;
-                     more threadgroup memory than the device has)
-  torch-mps          PyTorch's own MPS operators failed in the test's setup
+  hardware           something no Apple GPU has: fp64, fp8 MPS tensors, more
+                     threadgroup memory than the device has, fp32 subnormals,
+                     64-bit atomics that return a value, a shader clock
+  torch-mps          PyTorch's MPS backend lacks an operator or API the test's
+                     own setup uses
   cuda-only          the test itself needs CUDA (torch.cuda, a "cuda" device)
+  non-goal           a feature mtl-triton does not intend to support: fp8 types,
+                     tl.dot_scaled, an LLVM IR stage
+  unsupported        a feature mtl-triton does not support yet (a named error)
   wrong result       the kernel ran and the test's own check failed
   crash              any other error
   hang               the test started and did not finish in time
   not run            collected, but the file ended before the test started
+
+A full run (no test files named) also appends its summary to
+conformance/history.json. scripts/conformance_report.py writes
+conformance/README.md from both files.
 
 Usage: scripts/conformance.py [test_file ...] [--out conformance/<tag>.json]
 """
@@ -42,6 +52,10 @@ TRITON_PYTHON = ROOT / ".build" / "triton" / "python"
 TEST_DIR = TRITON_PYTHON / "test" / "unit" / "language"
 PER_TEST_TIMEOUT = 120  # seconds
 PER_FILE_LIMIT = 3 * 3600  # seconds
+HISTORY = ROOT / "conformance" / "history.json"
+
+OUT_OF_SCOPE = ("skipped", "hardware", "torch-mps", "cuda-only", "non-goal")
+IN_SCOPE = ("passed", "unsupported", "wrong result", "crash", "hang", "not run")
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from env_report import report  # noqa: E402
@@ -75,45 +89,60 @@ EXPLAINED = [
     ),
     (
         r"test_reproducer\.py::test_triton_reproducer_path",
-        "unsupported",
+        "non-goal",
         "MLIR crash reproducers are written for make_ttir and make_ttgir; the test also expects "
         "a make_llir stage, which this backend does not have (it lowers to LLVM dialect inside "
-        "mtl_triton._C)",
+        "mtl_triton._C and prints MSL from it)",
     ),
 ]
 
+# Errors that name something no Apple GPU has.
+HARDWARE = re.compile(
+    r"Metal has no double type|MPS framework doesn't support float64|"
+    r"Undefined type Float8|"  # MPS has no fp8 tensors
+    r"OutOfResources: out of resource: shared memory|"  # beyond the device's threadgroup memory
+    r"a 64-bit atomic whose result is used|64-bit atomic_cas|atomic loads of long|"
+    r"atomic_poll with a timeout"  # Metal has no shader clock
+)
+# PyTorch's own MPS backend failing in a test's setup: a kernel it cannot
+# create (for example `==` on unsigned tensors), or an API it lacks.
+TORCH_MPS = re.compile(
+    r"Failed to create function state object for: |module 'torch\.mps' has no attribute"
+)
+CUDA_ONLY = re.compile(
+    r"Torch not compiled with CUDA|compiled without CUDA support|torch\.cuda|"
+    r"Expected one of cpu, .*cuda|CUDA error|device type cuda|'cuda'|"
+    r"backends/nvidia/bin/"  # NVIDIA's tools, e.g. ptxas
+)
+# Features an accepted design decision leaves out.
+NON_GOAL = re.compile(
+    r"type fp8\w* not supported in this architecture|"  # fp8 types
+    r"'tt\.dot_scaled' is not supported|"
+    r"Unknown key: 'llir'"  # tests that read an LLVM IR stage
+)
+UNSUPPORTED = re.compile(
+    r"NotImplementedYetError|mtl-triton: .*not supported|"
+    r"input_precision must be one of|"  # tl.dot modes
+    r"mtl-triton: pointer argument .* must be a tensor on the mps device"
+)
+
 
 def categorise(outcome: str, reason: str) -> str:
-    if outcome == "passed":
-        return "passed"
-    if outcome == "skipped":
-        return "skipped"
+    """The category of a test from its pytest outcome and its report (or, for
+    a file whose collection failed, the log's tail)."""
+    if outcome in ("passed", "skipped"):
+        return outcome
     # Only the error lines: the rest of a report is test source and traceback.
     errors = "\n".join(line for line in reason.splitlines() if line.startswith("E ")) or reason
-    if re.search(
-        r"Metal has no double type|MPS framework doesn't support float64|"
-        r"Undefined type Float8|"  # MPS has no fp8 tensors
-        r"OutOfResources: out of resource: shared memory",  # beyond the device's threadgroup memory
-        errors,
+    for category, rule in (
+        ("hardware", HARDWARE),
+        ("torch-mps", TORCH_MPS),
+        ("cuda-only", CUDA_ONLY),
+        ("non-goal", NON_GOAL),
+        ("unsupported", UNSUPPORTED),
     ):
-        return "hardware"
-    # PyTorch's own MPS kernels failing in a test's setup (for example `==` on
-    # unsigned tensors): not a failure of this backend.
-    if "Failed to create function state object for: " in errors:
-        return "torch-mps"
-    if (
-        "NotImplementedYetError" in errors
-        or re.search(r"mtl-triton: .*not supported", errors)
-        or "not supported in this architecture" in errors  # fp8 types
-        or "input_precision must be one of" in errors  # tl.dot modes
-    ):
-        return "unsupported"
-    if re.search(
-        r"Torch not compiled with CUDA|torch\.cuda|Expected one of cpu, .*cuda|CUDA error|"
-        r"device type cuda|'cuda'|backends/nvidia/bin/",  # NVIDIA's tools, e.g. ptxas
-        errors,
-    ):
-        return "cuda-only"
+        if rule.search(errors):
+            return category
     first = errors.splitlines()[0] if errors else ""
     if re.match(
         r"E\s+(AssertionError|assert |Mismatched elements|Not equal to tolerance|"
@@ -122,6 +151,48 @@ def categorise(outcome: str, reason: str) -> str:
     ):
         return "wrong result"
     return "crash"
+
+
+def explain(test_id: str, category: str, reason: str) -> tuple[str, str]:
+    """Apply the explained failures to a wrong result."""
+    if category == "wrong result":
+        for pattern, explained_category, explanation in EXPLAINED:
+            if re.match(pattern, test_id):
+                return explained_category, f"{explanation}; {reason}"
+    return category, reason
+
+
+def recategorise(test: dict[str, Any]) -> dict[str, Any] | None:
+    """A test entry from an older conformance file, with today's categories.
+    Only the categories that the rules have changed are reassigned, from the
+    short reason the file kept. A helper file that defines no tests is dropped
+    (None)."""
+    test = dict(test)
+    if test["reason"].startswith("collection failed (exit 5)"):
+        return None
+    if test["category"] in ("unsupported", "crash"):
+        category = categorise("failed", "E " + test["reason"])
+        if category in OUT_OF_SCOPE or category == "unsupported":
+            test["category"] = category
+    for pattern, explained_category, _ in EXPLAINED:
+        if re.match(pattern, test["id"]) and test["category"] in ("unsupported", "wrong result"):
+            test["category"] = explained_category
+    test["in_scope"] = test["category"] in IN_SCOPE
+    return test
+
+
+def summarise(tests: list[dict[str, Any]]) -> dict[str, Any]:
+    totals = Counter(t["category"] for t in tests)
+    ran = sum(totals.values()) - totals["skipped"]
+    in_scope = sum(totals[c] for c in IN_SCOPE)
+    return {
+        "tests": sum(totals.values()),
+        "passed": totals["passed"],
+        "in_scope": in_scope,
+        "in_scope_pass_rate": round(totals["passed"] / in_scope, 4) if in_scope else None,
+        "ran_pass_rate": round(totals["passed"] / ran, 4) if ran else None,
+        "categories": dict(sorted(totals.items())),
+    }
 
 
 def short_reason(reason: str) -> str:
@@ -172,7 +243,10 @@ def run_file(path: Path, workdir: Path) -> dict[str, Any]:
     )
     cmd = [
         sys.executable, "-m", "pytest", str(path), "--device", "mps",
-        "-c", str(ini), "--rootdir", str(TRITON_PYTHON),
+        # The language directory as rootdir, so that pytest names each module
+        # as the tests expect (test_frontend's FileCheck patterns match
+        # `test_frontend:anchor`, not a package path).
+        "-c", str(ini), "--rootdir", str(TEST_DIR),
         # importlib: keep Triton's source tree off sys.path, so `import triton`
         # finds the installed build, not the uncompiled sources.
         "--import-mode=importlib", "-p", "conformance_plugin", "-p", "no:cacheprovider",
@@ -234,9 +308,7 @@ def run_file(path: Path, workdir: Path) -> dict[str, Any]:
             category = categorise(r["outcome"], r["reason"])
             status = r["outcome"]
             reason = short_reason(r["reason"]) if category != "passed" else ""
-            for pattern, explained_category, explanation in EXPLAINED:
-                if category == "wrong result" and re.match(pattern, test_id.split("/")[-1]):
-                    category, reason = explained_category, f"{explanation}; {reason}"
+            category, reason = explain(test_id.split("/")[-1], category, reason)
         elif test_id in hung:
             category, status = "hang", "failed"
             reason = f"did not finish in {PER_TEST_TIMEOUT + 60} s; killed"
@@ -249,21 +321,40 @@ def run_file(path: Path, workdir: Path) -> dict[str, Any]:
             category, status, reason = "not run", "not run", f"file ended early ({endings[-1]})"
         name = test_id.split("/")[-1]
         tests.append({"id": name, "status": status, "category": category, "reason": reason})
-    if not collected:
+    helper = not collected and endings[-1] == "exit 5"  # pytest: no tests collected
+    if not collected and not helper:
         tail_text = tail.replace(str(ROOT), "<repo>").replace(str(Path.home()), "~")
+        errors = [line for line in tail_text.splitlines() if line.startswith("E ")]
+        first_error = errors[0][1:].strip() if errors else tail_text.strip()[-240:]
         tests.append(
             {
                 "id": path.name,
                 "status": "failed",
-                "category": "crash",
-                "reason": f"collection failed ({endings[-1]}): {tail_text.strip()[-240:]}",
+                "category": categorise("failed", tail),
+                "reason": f"collection failed ({endings[-1]}): {first_error[:240]}",
             }
         )
+    for t in tests:
+        t["in_scope"] = t["category"] in IN_SCOPE
     counts = Counter(t["category"] for t in tests)
     ending = endings[-1] if len(endings) == 1 else f"{endings[-1]} after {len(endings)} runs"
     seconds = round(time.monotonic() - start, 1)
     return {"file": path.name, "seconds": seconds, "ending": ending, "counts": counts,
-            "tests": tests}  # fmt: skip
+            "tests": tests, "helper": helper}  # fmt: skip
+
+
+def history_entry(document: dict[str, Any], recomputed: bool = False) -> dict[str, Any]:
+    env = document["environment"]
+    entry = {
+        "generated": document["generated"],
+        "triton_tag": document["triton_tag"],
+        "mtl_triton_git_sha": env["mtl_triton_git_sha"],
+        "dirty": env["dirty"],
+        "summary": document["summary"],
+    }
+    if recomputed:
+        entry["recomputed"] = "categories reassigned from the committed file with today's rules"
+    return entry
 
 
 def main() -> int:
@@ -285,21 +376,16 @@ def main() -> int:
             summary = ", ".join(f"{k} {v}" for k, v in sorted(result["counts"].items()))
             print(f"{path.name}: {summary} ({result['seconds']} s, {result['ending']})", flush=True)
 
-    totals: Counter[str] = Counter()
-    for f in per_file:
-        totals.update(f["counts"])
-    ran = sum(totals.values()) - totals["skipped"]
+    helpers = [f["file"] for f in per_file if f["helper"]]
+    per_file = [f for f in per_file if not f["helper"]]
+    tests = [dict(t, file=f["file"]) for f in per_file for t in f["tests"]]
     document = {
         "triton_tag": tag,
         "generated": datetime.datetime.now(datetime.UTC).strftime("%Y-%m-%dT%H:%M:%SZ"),
         "environment": env,
         "per_test_timeout_s": PER_TEST_TIMEOUT,
-        "summary": {
-            "tests": sum(totals.values()),
-            "passed": totals["passed"],
-            "pass_rate_excluding_skipped": round(totals["passed"] / ran, 4) if ran else None,
-            "categories": dict(sorted(totals.items())),
-        },
+        "summary": summarise(tests),
+        "helper_files": helpers,  # define no tests; left out of every count
         "files": [
             {
                 "file": f["file"],
@@ -309,11 +395,16 @@ def main() -> int:
             }
             for f in per_file
         ],  # fmt: skip
-        "tests": [dict(t, file=f["file"]) for f in per_file for t in f["tests"]],
+        "tests": tests,
     }
     out.parent.mkdir(parents=True, exist_ok=True)
     out.write_text(json.dumps(document, indent=1) + "\n")
     print(f"wrote {out}: {document['summary']}")
+    if not args.files:
+        history = json.loads(HISTORY.read_text()) if HISTORY.exists() else []
+        history.append(history_entry(document))
+        HISTORY.write_text(json.dumps(history, indent=1) + "\n")
+        print(f"appended to {HISTORY}")
     return 0
 
 
