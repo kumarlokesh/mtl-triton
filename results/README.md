@@ -90,3 +90,40 @@ The matmul tutorial's kernel, autotuned over its configurations for GPUs other t
 | fp32 | 1,024 | 3.09 (50%) | 4.99 (81%) | – |
 | fp32 | 2,048 | 3.23 (52%) | 5.30 (86%) | 5.04 (82%) |
 | fp32 | 4,096 | 3.45 (56%) | 5.42 (88%) | 5.30 (86%) |
+
+## kvkernels
+
+From [`kvkernels-2026-11-29.json`](kvkernels-2026-11-29.json): Apple M4 Pro, 16-core GPU, macOS 27.2.1 (26B131), torch 2.14.1, Triton 3.9.0.
+
+The Triton kernels of kvkernels 0.1.0 (paged KV-cache copies and shared-prefix decode attention), run as kvkernels publishes them. Its public ops refuse tensors that are not on a CUDA device, so each op is entered directly below that check, as `tests/test_kvkernels.py` describes; its GPU tests check every op that runs against kvkernels' CPU references.
+
+### Status
+
+| Op | Status | Entered at | Reason |
+|---|---|---|---|
+| gather_kv_blocks | runs | below its CUDA-device check |  |
+| scatter_kv_blocks | runs | below its CUDA-device check |  |
+| PlaneSet.gather, PlaneSet.scatter | unsupported | its constructor, past its CUDA-device check | constructor: rows 0 overlaps plane 2; kernel: mtl-triton: a pointer made from an integer (Metal kernels reach only the buffers bound as their arguments, and an MPS tensor's data_ptr() is not a GPU address) is not supported yet (plane_set.py:77) |
+| merge_attention_states, merge_attention_states_n | runs | below its CUDA-device check |  |
+| cascade_decode_attention, planned on the host (update) | runs | below its CUDA-device check |  |
+| CascadePlan.plan_from_block_table | runs | the public method |  |
+| CascadePlan.plan_from_slots | runs | the public method |  |
+| planning on the GPU with 2 to 16 query tokens per request | unsupported | the public method | mtl-triton: the kernel has 33 runtime arguments; Metal allows at most 31 (cascade_plan.py:273) |
+| fp8 KV cache (cascade, gather of fp8 views) | out of scope (non-goal) |  | fp8 types; MPS has no fp8 tensors |
+| CUDA graph capture of planning and attention | out of scope (cuda-only) |  | no MPS equivalent |
+| PlaneSet rows in pinned host memory | out of scope (cuda-only) |  | no MPS equivalent |
+
+### Throughput
+
+GB/s of compulsory traffic (% of the copy bandwidth measured in the same run, 220 GB/s), and the median time per call. MLX is timed with one wait per call (a lower bound on MLX's throughput). Decode attention's compulsory traffic counts the shared prefix once. PyTorch and MLX run dense attention over each request's keys, gathered into a padded tensor beforehand, so they read the prefix once per request, as does kvkernels with sharing off.
+
+| Op | Case | kvkernels | kvkernels, prefix not shared | PyTorch MPS | MLX |
+|---|---|---|---|---|---|
+| gather | 512 of 10,240 blocks of 64 KiB | 230 (104%), 0.29 ms | – | 235 (107%), 0.29 ms | 158 (72%), 0.42 ms |
+| scatter | 512 of 10,240 blocks of 64 KiB | 226 (102%), 0.30 ms | – | 233 (106%), 0.29 ms | – |
+| gather | 4,096 of 10,240 blocks of 64 KiB | 217 (98%), 2.47 ms | – | 216 (98%), 2.49 ms | 205 (93%), 2.62 ms |
+| scatter | 4,096 of 10,240 blocks of 64 KiB | 214 (97%), 2.51 ms | – | 219 (99%), 2.45 ms | – |
+| merge, 2 parts | 4,096 tokens × 32 heads × 128 | 125 (57%), 0.82 ms | – | 19 (9%), 5.26 ms | 30 (13%), 3.44 ms |
+| decode attention | 32 requests sharing 4,096 tokens, suffixes 0-666 | 37 (17%), 1.48 ms | 18 (8%), 3.04 ms | 16 (7%), 3.42 ms | 17 (8%), 3.24 ms |
+
+Decode attention does 2.3 GFLOP per call whether the prefix is shared or not; with sharing, kvkernels runs it at 1.56 TFLOP/s, so its share of the copy bandwidth is not the limit that matters there (the roofline above has the matrix peak).

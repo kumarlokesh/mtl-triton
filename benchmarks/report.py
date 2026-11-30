@@ -113,6 +113,56 @@ def render() -> str:
             )
             w(f"| {r['dtype']} | {r['M']:,} | {cells} |")
         w("")
+    kv = newest("kvkernels")
+    if kv:
+        name, doc = kv
+        w(f"## kvkernels\n\nFrom [`{name}`]({name}): {machine(doc)}.\n")
+        w(
+            f"The Triton kernels of kvkernels {doc['kvkernels']} (paged KV-cache copies and "
+            "shared-prefix decode attention), run as kvkernels publishes them. Its public ops "
+            "refuse tensors that are not on a CUDA device, so each op is entered directly below "
+            "that check, as `tests/test_kvkernels.py` describes; its GPU tests check every op "
+            "that runs against kvkernels' CPU references.\n"
+        )
+        w("### Status\n\n| Op | Status | Entered at | Reason |\n|---|---|---|---|")
+        for s in doc["status"]:
+            w(f"| {s['op']} | {s['status']} | {s['entry']} | {s['reason']} |")
+        w("")
+        impls = {
+            "kvkernels": "kvkernels",
+            "kvkernels_unshared": "kvkernels, prefix not shared",
+            "torch_mps": "PyTorch MPS",
+            "mlx": "MLX",
+        }
+        w(
+            "### Throughput\n\n"
+            f"GB/s of compulsory traffic (% of the copy bandwidth measured in the same run, "
+            f"{doc['copy_gbps']:.0f} GB/s), and the median time per call. MLX is timed with "
+            f"{doc['mlx_timing']}. Decode attention's compulsory traffic counts the shared "
+            "prefix once. PyTorch and MLX run dense attention over each request's keys, gathered "
+            "into a padded tensor beforehand, so they read the prefix once per request, as does "
+            "kvkernels with sharing off.\n"
+        )
+        w("| Op | Case | " + " | ".join(impls.values()) + " |")
+        w("|---|---|" + "---|" * len(impls))
+        for r in doc["results"]:
+            cells = " | ".join(
+                "–"
+                if r.get(i) is None
+                else f"{r[i]['gbps']:.0f} ({r[i]['pct_ceiling']:.0f}%), {r[i]['median_ms']:.2f} ms"
+                for i in impls
+            )
+            w(f"| {r['kernel']} | {r['shape']} | {cells} |")
+        w("")
+        for r in doc["results"]:
+            if "flops" in r and r.get("kvkernels"):
+                tflops = r["flops"] / (r["kvkernels"]["median_ms"] * 1e-3) / 1e12
+                w(
+                    f"Decode attention does {r['flops'] / 1e9:.1f} GFLOP per call whether the "
+                    f"prefix is shared or not; with sharing, kvkernels runs it at {tflops:.2f} "
+                    "TFLOP/s, so its share of the copy bandwidth is not the limit that matters "
+                    "there (the roofline above has the matrix peak).\n"
+                )
     return "\n".join(out)
 
 

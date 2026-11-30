@@ -5,11 +5,12 @@ to compile unmodified `@triton.jit` kernels and run them on Apple silicon GPUs.
 
 > **Status: early development.** Triton's vector-add, fused-softmax,
 > layer-norm, matrix-multiplication and fused-attention (forward) tutorial
-> kernels run unmodified on the GPU, autotuned where the tutorials autotune.
+> kernels run unmodified on the GPU, autotuned where the tutorials autotune, and
+> so do kvkernels' KV-cache and decode-attention kernels.
 > Supported: elementwise arithmetic in fp32, fp16, bf16 and integers;
 > reductions, scans, sorting and view ops; `tl.dot` on the GPU's SIMD-group
 > matrices; atomics; `device_print` and `device_assert`; and most of libdevice.
-> 91.3% of Triton's in-scope language tests pass ([conformance](conformance/README.md)).
+> 91.4% of Triton's in-scope language tests pass ([conformance](conformance/README.md)).
 > An unsupported feature fails at compile time with
 > an error that names it. [docs/metal-notes.md](docs/metal-notes.md) lists what
 > differs from Triton on other GPUs.
@@ -54,19 +55,34 @@ kernel.
 ## Conformance
 
 Triton's own language tests (`python/test/unit/language` at the pinned tag) run
-unmodified on the GPU with `make conformance`. On Triton 3.9.0, 7,265 of the
-7,961 in-scope tests pass (91.3%), with no wrong results; counting every test
-that ran, including those that need fp64, fp8 or CUDA, the rate is 65.2%.
+unmodified on the GPU with `make conformance`. On Triton 3.9.0, 7,275 of the
+7,961 in-scope tests pass (91.4%), with no wrong results; counting every test
+that ran, including those that need fp64, fp8 or CUDA, the rate is 65.3%.
 [conformance/README.md](conformance/README.md) has the method, the rates per
 test file, what fails and why, and the history since the first run.
+
+## Inference kernels
+
+The Triton kernels of [kvkernels](https://pypi.org/project/kvkernels/) 0.1.0
+run on the GPU as kvkernels publishes them: paged KV-cache gather and scatter,
+attention-state merges, and shared-prefix (cascade) decode attention, with its
+planning on the GPU. kvkernels' public ops accept only CUDA tensors, so
+`tests/test_kvkernels.py` enters each op just below that check, and checks it
+against kvkernels' CPU references on vLLM's and SGLang's cache layouts. Two
+features do not run: `PlaneSet`, whose kernel reads tensor addresses from a
+table (an MPS tensor has no GPU address to give it), and planning on the GPU
+with several query tokens per request, whose kernel needs more than Metal's 31
+arguments. On an M4 Pro, gathers and scatters run at the copy bandwidth, and
+decode attention for 32 requests sharing a 4,096-token prefix takes 1.5 ms,
+against 3.2 ms for MLX's attention over each request's keys.
 
 ## Benchmarks
 
 `make bench` measures the machine's ceilings (copy bandwidth and compute peaks)
 and times Triton's tutorial kernels (vector add, softmax, layer norm, matmul,
-fused attention) against PyTorch MPS and MLX. On an M4 Pro, memory-bound
-kernels reach the copy bandwidth (about 220 GB/s) except at wide rows, and
-matmul and attention reach about 70% of PyTorch's speed.
+fused attention) and kvkernels' ops against PyTorch MPS and MLX. On an M4 Pro,
+memory-bound kernels reach the copy bandwidth (about 220 GB/s) except at wide
+rows, and matmul and attention reach about 70% of PyTorch's speed.
 [results/README.md](results/README.md) has the numbers, with the environment
 they were measured in. MLX is measured when it is installed
 (`uv sync --group bench`). Kernels are timed with `mtl_triton.testing.do_bench`;

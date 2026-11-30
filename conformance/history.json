@@ -92,5 +92,27 @@
     "unsupported": 696
    }
   }
+ },
+ {
+  "generated": "2026-11-29T21:53:13Z",
+  "triton_tag": "v3.9.0",
+  "mtl_triton_git_sha": "6686b3ab903ff3b7fedd66a3209a6cbbab305a9a",
+  "dirty": true,
+  "summary": {
+   "tests": 14490,
+   "passed": 7275,
+   "in_scope": 7961,
+   "in_scope_pass_rate": 0.9138,
+   "ran_pass_rate": 0.6531,
+   "categories": {
+    "cuda-only": 28,
+    "hardware": 1281,
+    "non-goal": 1859,
+    "passed": 7275,
+    "skipped": 3351,
+    "torch-mps": 10,
+    "unsupported": 686
+   }
+  }
  }
 ]

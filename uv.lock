@@ -227,6 +227,19 @@ wheels = [
 ]
 
 [[package]]
+name = "kvkernels"
+version = "0.1.0"
+source = { registry = "https://pypi.org/simple" }
+dependencies = [
+    { name = "torch" },
+    { name = "triton", marker = "sys_platform == 'linux'" },
+]
+sdist = { url = "https://files.pythonhosted.org/packages/ad/be/e55855681597df1a44352b557a2ba0d08c0c5baa9769204583ce09c8a56b/kvkernels-0.1.0.tar.gz", hash = "sha256:35156c3bda6bb320179d4f999e963b8cf04fec37ad85797e18843c03632f7efd", size = 60022, upload-time = "2026-11-20T19:29:30.66Z" }
+wheels = [
+    { url = "https://files.pythonhosted.org/packages/eb/15/06a013902ca117a4a1994573b633619766cc053aca44b23119af416678bc/kvkernels-0.1.0-py3-none-any.whl", hash = "sha256:217900f958e928bf5eedcf2b772d47bc2fc130c93d0ec4d23ee56ee2c5d984fe", size = 64305, upload-time = "2026-11-20T19:29:29.523Z" },
+]
+
+[[package]]
 name = "librt"
 version = "0.17.0"
 source = { registry = "https://pypi.org/simple" }
@@ -580,7 +593,7 @@ wheels = [
 name = "mtl-triton"
 version = "0.0.0"
 source = { editable = "." }
-default-groups = ["conformance", "dev", "triton-build"]
+default-groups = ["conformance", "dev", "triton-build", "workloads"]
 dependencies = [
     { name = "torch" },
 ]
@@ -612,6 +625,9 @@ triton-build = [
     { name = "setuptools" },
     { name = "wheel" },
 ]
+workloads = [
+    { name = "kvkernels" },
+]
 
 [package.metadata]
 requires-dist = [{ name = "torch", specifier = "==2.14.1" }]
@@ -638,6 +654,7 @@ triton-build = [
     { name = "setuptools", specifier = ">=40.8.0" },
     { name = "wheel" },
 ]
+workloads = [{ name = "kvkernels", specifier = "==0.1.0" }]
 
 [[package]]
 name = "mypy"

@@ -12,6 +12,7 @@
 #include "Dots.h"
 
 #include "mlir/Conversion/ArithToLLVM/ArithToLLVM.h"
+#include "mlir/Conversion/ControlFlowToLLVM/ControlFlowToLLVM.h"
 #include "mlir/Conversion/LLVMCommon/TypeConverter.h"
 #include "mlir/Conversion/MathToLLVM/MathToLLVM.h"
 #include "mlir/Conversion/ReconcileUnrealizedCasts/ReconcileUnrealizedCasts.h"
@@ -949,6 +950,9 @@ LogicalResult lowerToLLVM(ModuleOp mod, std::string &stage) {
   arith::populateArithToLLVMConversionPatterns(typeConverter, patterns);
   populateMathToLLVMConversionPatterns(typeConverter, patterns);
   ub::populateUBToLLVMConversionPatterns(typeConverter, patterns);
+  // Early returns: Triton's frontend writes an `if` containing a return as
+  // branches between blocks; the printer structures them again.
+  cf::populateControlFlowToLLVMConversionPatterns(typeConverter, patterns);
 
   ConversionTarget target(*ctx);
   target.addLegalDialect<LLVM::LLVMDialect>();

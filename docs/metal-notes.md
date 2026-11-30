@@ -111,6 +111,25 @@ What it shows for writing kernels:
   autotuned kernel still times its configurations in every new process, as on
   other GPUs.
 
+## Kernel arguments and pointers
+
+**At most 31 runtime arguments.** Each tensor and each scalar argument is one
+Metal buffer binding, and a kernel has 31; a kernel with more fails to compile
+with an error that gives the count. Arguments that Triton makes constants do
+not count: `tl.constexpr` parameters, and integer arguments equal to 1, which
+Triton specialises by default. So a kernel can compile at one call and fail at
+another, when an argument that was 1 changes.
+
+**No loads or stores through pointers made from integers.** A pointer made
+with `int_value.to(tl.pointer_type(...))` that a load, store or atomic may use
+as its address is a compile error. A kernel on Metal can reach only the buffers
+bound as its arguments, and an MPS tensor's `data_ptr()` is the host address of
+its buffer object, not a GPU address, so a table of tensor addresses cannot
+work. Pass the tensors as arguments instead. Such pointers can still be
+selected, moved and stored as values, and a pointer cast to an integer and
+back inside the kernel, with or without an offset, is fine: Triton folds it
+into pointer arithmetic.
+
 ## `device_print` and `device_assert`
 
 Both work. They write to a buffer that is read after the kernel, so a kernel

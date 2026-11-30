@@ -78,6 +78,12 @@ def fp64_kernel(x_ptr, out_ptr):
     tl.store(out_ptr, tl.load(x_ptr) * 2.0)
 
 
+@triton.jit
+def pointer_from_integer_kernel(table_ptr, out_ptr):
+    address = tl.load(table_ptr)
+    tl.store(out_ptr, tl.load(address.to(tl.pointer_type(tl.float32))))
+
+
 @pytest.mark.parametrize(
     ("kernel", "signature", "message"),
     [
@@ -91,6 +97,11 @@ def fp64_kernel(x_ptr, out_ptr):
         (atomic_xchg_i64_kernel, {"x_ptr": "*i64"}, "64-bit atomic_xchg"),
         (atomic_poll_timeout_kernel, {"x_ptr": "*i32"}, "atomic_poll with a timeout"),
         (fp64_kernel, {"x_ptr": "*fp64", "out_ptr": "*fp64"}, "fp64 is not supported"),
+        (
+            pointer_from_integer_kernel,
+            {"table_ptr": "*i64", "out_ptr": "*fp32"},
+            "a pointer made from an integer",
+        ),
     ],
     ids=[
         "atomic_add_i64_used",
@@ -99,6 +110,7 @@ def fp64_kernel(x_ptr, out_ptr):
         "atomic_xchg_i64",
         "atomic_poll_timeout",
         "fp64",
+        "pointer_from_integer",
     ],
 )
 def test_unsupported_features_fail_with_a_named_error(
@@ -142,3 +154,71 @@ def test_bf16_needs_a_measured_gpu_family() -> None:
     )
     with pytest.raises(NotImplementedYetError, match="bfloat16 is not supported on apple8"):
         triton.compile(src, target=GPUTarget("metal", "apple8", 32))
+
+
+def test_pointer_integer_round_trip_compiles() -> None:
+    # Triton folds a pointer cast to an integer and back (with an offset, into
+    # a pointer add), so no pointer is made from an integer.
+    @triton.jit
+    def round_trip(x_ptr, out_ptr):
+        address = x_ptr.to(tl.int64) + 4
+        tl.store(out_ptr, tl.load(address.to(tl.pointer_type(tl.float32))))
+
+    compile_msl(round_trip, {"x_ptr": "*fp32", "out_ptr": "*fp32"}, {})
+
+
+def test_pointers_made_from_integers_compile_when_never_dereferenced() -> None:
+    # Selected and stored back as integers, as Triton's test_where does.
+    @triton.jit
+    def select_pointers(cond_ptr, a_ptr, b_ptr, out_ptr, BLOCK: tl.constexpr):
+        offs = tl.arange(0, BLOCK)
+        a = tl.load(a_ptr + offs).to(tl.pi32_t)
+        b = tl.load(b_ptr + offs).to(tl.pi32_t)
+        tl.store(out_ptr + offs, tl.where(tl.load(cond_ptr + offs) != 0, a, b))
+
+    signature = {"cond_ptr": "*i32", "a_ptr": "*i64", "b_ptr": "*i64", "out_ptr": "*i64"}
+    compile_msl(select_pointers, {**signature, "BLOCK": "constexpr"}, {"BLOCK": 128})
+
+
+def test_early_return_is_an_if_that_returns() -> None:
+    kernel, signature, constexprs = COMPILE_CASES["guarded_sum"]
+    msl = compile_msl(kernel, signature, constexprs)
+    guard = r"bool (v_\d+) = row_\d+ >= num_rows;\n\s+if \(\1\) \{\n\s+// .*\n\s+return;\n\s+\}\n"
+    assert re.search(guard, msl), msl
+
+
+# Branches that cross (each of two blocks branches to both of two others): not
+# a shape Triton's frontend makes, and not one the printer can nest.
+CROSSING_TTGIR = """
+module attributes {"ttg.num-ctas" = 1 : i32, "ttg.num-warps" = 1 : i32, \
+ttg.target = "metal:apple9", "ttg.threads-per-warp" = 32 : i32} {
+  tt.func public @crossing(%p: !tt.ptr<i32>, %a: i32, %b: i32) {
+    %c0 = arith.constant 0 : i32
+    %c1 = arith.constant 1 : i32
+    %c2 = arith.constant 2 : i32
+    %x = arith.cmpi ne, %a, %c0 : i32
+    %y = arith.cmpi ne, %b, %c0 : i32
+    cf.cond_br %x, ^bb1, ^bb2
+  ^bb1:
+    cf.cond_br %y, ^bb3, ^bb4
+  ^bb2:
+    cf.cond_br %y, ^bb4, ^bb3
+  ^bb3:
+    tt.store %p, %c1 : !tt.ptr<i32>
+    cf.br ^bb5
+  ^bb4:
+    tt.store %p, %c2 : !tt.ptr<i32>
+    cf.br ^bb5
+  ^bb5:
+    tt.return
+  }
+}
+""".replace("\\\n", "")
+
+
+def test_branches_the_printer_cannot_nest_are_an_error() -> None:
+    from mtl_triton.native import native
+
+    result = native().compile_ttgir(CROSSING_TTGIR, enable_fp_fusion=True)
+    assert not result["ok"]
+    assert "unstructured control flow" in result["error"], result["error"]

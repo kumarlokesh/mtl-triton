@@ -1655,19 +1655,98 @@ private:
   }
 
   // Branches --------------------------------------------------------------
-  // Control flow is structured (scf) except for what Triton's shared
-  // lowering patterns build with branches: an if-then whose block falls
-  // through to the join block, as for asserts and shared-memory atomics.
-  // That shape is written as an `if`; any other is an internal error.
-  //
-  // Writes `block` and its successors up to `join` (the kernel's return when
+  // Control flow inside loops and ifs is structured (scf). The kernel body
+  // itself can be a graph of blocks: Triton's frontend writes an `if` that
+  // contains a `return` as branches, and Triton's shared lowering patterns
+  // build if-thens from branches (asserts, shared-memory atomics). Neither
+  // makes a loop, so the graph is acyclic, and it is written as nested
+  // if/else. At a conditional branch the join is the first block, in reverse
+  // post-order, that both successors reach, and each arm is written up to
+  // it. When they reach none in common, one arm only returns: it is written
+  // inside an `if`, and the other continues after it. Block arguments are
+  // variables declared at the top of the kernel, assigned on each branch into
+  // their block. A block reached twice means the graph is not of this kind:
+  // an internal error, never wrong code.
+  llvm::DenseMap<Block *, unsigned> blockOrder; // reverse post-order
+  llvm::DenseMap<Block *, SmallVector<std::string>> blockArgs;
+  llvm::SmallPtrSet<Block *, 8> emitted;
+  int armDepth = 0;
+
+  void postOrder(Block *b, llvm::SmallPtrSetImpl<Block *> &seen,
+                 SmallVectorImpl<Block *> &out) {
+    if (!seen.insert(b).second)
+      return;
+    for (Block *s : b->getSuccessors())
+      postOrder(s, seen, out);
+    out.push_back(b);
+  }
+  llvm::SmallPtrSet<Block *, 16> reachable(Block *from) {
+    llvm::SmallPtrSet<Block *, 16> seen;
+    SmallVector<Block *> stack{from};
+    while (!stack.empty()) {
+      Block *b = stack.pop_back_val();
+      if (seen.insert(b).second)
+        for (Block *s : b->getSuccessors())
+          stack.push_back(s);
+    }
+    return seen;
+  }
+  // The first block, in reverse post-order, that both `a` and `b` reach.
+  Block *firstCommon(Block *a, Block *b) {
+    auto fromB = reachable(b);
+    Block *best = nullptr;
+    for (Block *x : reachable(a))
+      if (fromB.contains(x) &&
+          (!best || blockOrder.lookup(x) < blockOrder.lookup(best)))
+        best = x;
+    return best;
+  }
+
+  // Declares the variables that hold the kernel body's block arguments.
+  void declareBlockArgs(LLVM::LLVMFuncOp fn) {
+    SmallVector<Block *> post;
+    llvm::SmallPtrSet<Block *, 16> seen;
+    postOrder(&fn.getBody().front(), seen, post);
+    for (auto [i, b] : llvm::enumerate(llvm::reverse(post)))
+      blockOrder[b] = i;
+    for (Block &b : fn.getBody()) {
+      if (&b == &fn.getBody().front())
+        continue;
+      for (BlockArgument a : b.getArguments()) {
+        std::string name = "v_" + std::to_string(nextId++);
+        line(typeName(a.getType(), fn) + " " + name + ";");
+        names[a] = name;
+        if (isa<LLVM::LLVMPointerType>(a.getType()))
+          ptrElem[a] = "uchar";
+        blockArgs[&b].push_back(name);
+      }
+    }
+  }
+
+  // One arm of an `if`: the branch's assignments into `dest`, then `dest` and
+  // its successors up to `join`.
+  bool emitArm(Operation *term, Block *dest, OperandRange values, Block *join) {
+    ++indent;
+    ++armDepth;
+    if (!values.empty())
+      assign(term, blockArgs[dest], values);
+    bool ok = dest == join || emitBlocks(dest, join);
+    --indent;
+    --armDepth;
+    return ok && !failed();
+  }
+
+  // Writes `block` and its successors up to `join` (the kernel's end when
   // null).
   bool emitBlocks(Block *block, Block *join) {
     auto unstructured = [&](Operation *op) {
       // Branches that are not an if-then can come from lowering a feature
       // that is not supported yet: name it if there is one.
       Operation *gap = nullptr;
-      op->getParentOfType<LLVM::LLVMFuncOp>().walk([&](Operation *o) {
+      auto fn = dyn_cast<LLVM::LLVMFuncOp>(op);
+      if (!fn)
+        fn = op->getParentOfType<LLVM::LLVMFuncOp>();
+      fn.walk([&](Operation *o) {
         auto c = dyn_cast<LLVM::CallIntrinsicOp>(o);
         if (c && c.getIntrin().starts_with("llvm.mtl.unsupported.")) {
           gap = o;
@@ -1690,43 +1769,72 @@ private:
       Operation *term = block->getTerminator();
       noteLocation(term);
       if (isa<LLVM::ReturnOp>(term)) {
-        if (join)
-          return unstructured(term);
+        if (armDepth > 0)
+          line("return;");
         return true;
       }
       if (auto br = dyn_cast<LLVM::BrOp>(term)) {
         Block *next = br.getDest();
         if (br.getNumOperands() != 0)
-          return unstructured(term);
+          assign(term, blockArgs[next], br.getDestOperands());
         if (next == join)
           return true;
-        if (next->getSinglePredecessor() != block)
-          return unstructured(term);
         block = next;
         continue;
       }
       auto cbr = dyn_cast<LLVM::CondBrOp>(term);
-      if (!cbr || cbr.getNumOperands() != 1)
-        return cbr ? unstructured(term) : (unsupportedOp(term), false);
-      Block *then = cbr.getTrueDest(), *rest = cbr.getFalseDest();
+      if (!cbr)
+        return (unsupportedOp(term), false);
+      Block *t = cbr.getTrueDest(), *f = cbr.getFalseDest();
+      OperandRange tv = cbr.getTrueDestOperands(),
+                   fv = cbr.getFalseDestOperands();
       std::string cond = opnd(cbr.getCondition());
-      if (then->getSinglePredecessor() != block) {
-        std::swap(then, rest);
-        cond = "!" + cond;
+      // Both arms may be the same block with different values: an if/else of
+      // assignments.
+      Block *mid = t == f ? t : firstCommon(t, f);
+      if (!mid) {
+        // One arm never reaches the other: the one that cannot reach `join`
+        // returns on every path, so it goes in the `if`.
+        bool tReturns = !join || !reachable(t).contains(join);
+        bool fReturns = !join || !reachable(f).contains(join);
+        if (!tReturns && !fReturns)
+          return unstructured(term);
+        bool inner = tReturns && (!fReturns || reachable(t).size() <=
+                                                   reachable(f).size());
+        line("if (" + (inner ? cond : "!" + cond) + ") {");
+        if (!(inner ? emitArm(term, t, tv, join) : emitArm(term, f, fv, join)))
+          return false;
+        line("}");
+        Block *rest = inner ? f : t;
+        OperandRange restValues = inner ? fv : tv;
+        if (!restValues.empty())
+          assign(term, blockArgs[rest], restValues);
+        if (rest == join)
+          return true;
+        block = rest;
+        continue;
       }
-      if (then == rest || then->getSinglePredecessor() != block ||
-          rest == join || std::distance(rest->pred_begin(), rest->pred_end()) != 2)
-        return unstructured(term);
-      line("if (" + cond + ") {");
-      ++indent;
-      if (!emitBlocks(then, rest))
-        return false;
-      --indent;
+      bool tEmpty = t == mid && tv.empty(), fEmpty = f == mid && fv.empty();
+      if (tEmpty) {
+        line("if (!" + cond + ") {");
+        if (!emitArm(term, f, fv, mid))
+          return false;
+      } else {
+        line("if (" + cond + ") {");
+        if (!emitArm(term, t, tv, mid))
+          return false;
+        if (!fEmpty) {
+          line("} else {");
+          if (!emitArm(term, f, fv, mid))
+            return false;
+        }
+      }
       line("}");
-      block = rest;
+      if (mid == join)
+        return true;
+      block = mid;
     }
   }
-  llvm::SmallPtrSet<Block *, 8> emitted;
 
   // Kernel ----------------------------------------------------------------
   std::string argName(BlockArgument arg, llvm::StringSet<> &used) {
@@ -1782,6 +1890,7 @@ private:
            true);
       return false;
     }
+    declareBlockArgs(fn);
     if (!emitBlocks(&entry, nullptr))
       return false;
     if (usesDebug) {

@@ -42,6 +42,47 @@ void registerDialects(MLIRContext &ctx) {
   ctx.loadAllAvailableDialects();
 }
 
+// A pointer made from an integer (tt.int_to_ptr) that may be used as an
+// address. No integer a Triton kernel on MPS can hold is a usable GPU
+// address: a tensor's data_ptr() is the host address of its buffer object,
+// and a Metal kernel reaches only the buffers bound to it. A pointer that is
+// only selected, moved or stored as a value is harmless, so each one is
+// followed through the ops that produce pointers; any other use, a loop or a
+// branch counts as a dereference.
+Operation *dereferencedIntToPtr(ModuleOp mod) {
+  auto isPointer = [](Type t) {
+    return isa<tt::PointerType>(getElementTypeOrSelf(t));
+  };
+  Operation *found = nullptr;
+  mod.walk([&](tt::IntToPtrOp op) {
+    SmallVector<Value> work{op.getResult()};
+    llvm::DenseSet<Value> seen;
+    while (!work.empty() && !found) {
+      Value v = work.pop_back_val();
+      if (!seen.insert(v).second)
+        continue;
+      for (OpOperand &use : v.getUses()) {
+        Operation *user = use.getOwner();
+        if (isa<tt::PtrToIntOp>(user))
+          continue;
+        if (auto store = dyn_cast<tt::StoreOp>(user))
+          if (use.get() == store.getValue() && use.get() != store.getPtr())
+            continue;
+        bool pointerResults = user->getNumResults() > 0 &&
+                              llvm::all_of(user->getResultTypes(), isPointer);
+        if (!pointerResults || user->getNumRegions() > 0) {
+          found = op;
+          break;
+        }
+        for (Value r : user->getResults())
+          work.push_back(r);
+      }
+    }
+    return found ? WalkResult::interrupt() : WalkResult::advance();
+  });
+  return found;
+}
+
 } // namespace
 
 CompileResult compileTTGIR(const std::string &ttgir, bool fpFusion) {
@@ -63,6 +104,16 @@ CompileResult compileTTGIR(const std::string &ttgir, bool fpFusion) {
   OwningOpRef<ModuleOp> mod = parseSourceString<ModuleOp>(ttgir, &ctx);
   if (!mod) {
     result.error = "could not parse the TTGIR from Triton:\n" + diagnostics;
+    return result;
+  }
+  if (Operation *op = dereferencedIntToPtr(*mod)) {
+    std::string where = describeLocation(op->getLoc());
+    result.unsupported = true;
+    result.error =
+        "mtl-triton: a pointer made from an integer (Metal kernels reach only "
+        "the buffers bound as their arguments, and an MPS tensor's data_ptr() "
+        "is not a GPU address) is not supported yet" +
+        (where.empty() ? std::string() : " (" + where + ")");
     return result;
   }
   std::string dotError;

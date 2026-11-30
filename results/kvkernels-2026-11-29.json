@@ -1,0 +1,273 @@
+{
+ "benchmark": "kvkernels",
+ "date": "2026-11-29",
+ "method": "mtl_triton.testing.do_bench: batches of back-to-back calls of at least 5 ms, wall clock, median of the samples, warm cache",
+ "kvkernels": "0.1.0",
+ "copy_gbps": 220.49784739034544,
+ "read_gbps": 252.05701262083724,
+ "mlx_timing": "one wait per call (a lower bound on MLX's throughput)",
+ "mlx_installed": true,
+ "status": [
+  {
+   "op": "gather_kv_blocks",
+   "status": "runs",
+   "entry": "below its CUDA-device check",
+   "reason": ""
+  },
+  {
+   "op": "scatter_kv_blocks",
+   "status": "runs",
+   "entry": "below its CUDA-device check",
+   "reason": ""
+  },
+  {
+   "op": "PlaneSet.gather, PlaneSet.scatter",
+   "status": "unsupported",
+   "entry": "its constructor, past its CUDA-device check",
+   "reason": "constructor: rows 0 overlaps plane 2; kernel: mtl-triton: a pointer made from an integer (Metal kernels reach only the buffers bound as their arguments, and an MPS tensor's data_ptr() is not a GPU address) is not supported yet (plane_set.py:77)"
+  },
+  {
+   "op": "merge_attention_states, merge_attention_states_n",
+   "status": "runs",
+   "entry": "below its CUDA-device check",
+   "reason": ""
+  },
+  {
+   "op": "cascade_decode_attention, planned on the host (update)",
+   "status": "runs",
+   "entry": "below its CUDA-device check",
+   "reason": ""
+  },
+  {
+   "op": "CascadePlan.plan_from_block_table",
+   "status": "runs",
+   "entry": "the public method",
+   "reason": ""
+  },
+  {
+   "op": "CascadePlan.plan_from_slots",
+   "status": "runs",
+   "entry": "the public method",
+   "reason": ""
+  },
+  {
+   "op": "planning on the GPU with 2 to 16 query tokens per request",
+   "status": "unsupported",
+   "entry": "the public method",
+   "reason": "mtl-triton: the kernel has 33 runtime arguments; Metal allows at most 31 (cascade_plan.py:273)"
+  },
+  {
+   "op": "fp8 KV cache (cascade, gather of fp8 views)",
+   "status": "out of scope (non-goal)",
+   "entry": "",
+   "reason": "fp8 types; MPS has no fp8 tensors"
+  },
+  {
+   "op": "CUDA graph capture of planning and attention",
+   "status": "out of scope (cuda-only)",
+   "entry": "",
+   "reason": "no MPS equivalent"
+  },
+  {
+   "op": "PlaneSet rows in pinned host memory",
+   "status": "out of scope (cuda-only)",
+   "entry": "",
+   "reason": "no MPS equivalent"
+  }
+ ],
+ "results": [
+  {
+   "kernel": "gather",
+   "shape": "512 of 10,240 blocks of 64 KiB",
+   "bytes": 67108864,
+   "kvkernels": {
+    "median_ms": 0.2921966224675998,
+    "p10_ms": 0.2908164060499985,
+    "p90_ms": 0.3031028463738039,
+    "samples": 11,
+    "gbps": 229.67022490973986,
+    "pct_ceiling": 104.15984900893686
+   },
+   "torch_mps": {
+    "median_ms": 0.2857109393517021,
+    "p10_ms": 0.2845117160177324,
+    "p90_ms": 0.2954492192657199,
+    "samples": 11,
+    "gbps": 234.88377502196678,
+    "pct_ceiling": 106.5242939112027
+   },
+   "mlx": {
+    "median_ms": 0.4243698131176643,
+    "p10_ms": 0.4186406295048073,
+    "p90_ms": 0.44571093894774094,
+    "samples": 15,
+    "gbps": 158.13769482560446,
+    "pct_ceiling": 71.71847557570693
+   }
+  },
+  {
+   "kernel": "scatter",
+   "shape": "512 of 10,240 blocks of 64 KiB",
+   "bytes": 67108864,
+   "kvkernels": {
+    "median_ms": 0.29738409648416564,
+    "p10_ms": 0.2959427183668595,
+    "p90_ms": 0.31101040804060176,
+    "samples": 11,
+    "gbps": 225.66393022827046,
+    "pct_ceiling": 102.34291758358056
+   },
+   "torch_mps": {
+    "median_ms": 0.2881419386540074,
+    "p10_ms": 0.28565365573740564,
+    "p90_ms": 0.30277865880634636,
+    "samples": 11,
+    "gbps": 232.90210482196557,
+    "pct_ceiling": 105.62556849349235
+   },
+   "mlx": null
+  },
+  {
+   "kernel": "gather",
+   "shape": "4,096 of 10,240 blocks of 64 KiB",
+   "bytes": 536870912,
+   "kvkernels": {
+    "median_ms": 2.4725625407882035,
+    "p10_ms": 2.4482915177941322,
+    "p90_ms": 2.6423954986967146,
+    "samples": 21,
+    "gbps": 217.13137813244404,
+    "pct_ceiling": 98.47324166755162
+   },
+   "torch_mps": {
+    "median_ms": 2.486979530658573,
+    "p10_ms": 2.469854021910578,
+    "p90_ms": 2.651479037012905,
+    "samples": 20,
+    "gbps": 215.87267019356293,
+    "pct_ceiling": 97.90239349203505
+   },
+   "mlx": {
+    "median_ms": 2.616249956190586,
+    "p10_ms": 2.5705420412123203,
+    "p90_ms": 3.307791077531874,
+    "samples": 36,
+    "gbps": 205.20627653701547,
+    "pct_ceiling": 93.06497952959177
+   }
+  },
+  {
+   "kernel": "scatter",
+   "shape": "4,096 of 10,240 blocks of 64 KiB",
+   "bytes": 536870912,
+   "kvkernels": {
+    "median_ms": 2.507687488105148,
+    "p10_ms": 2.497437468264252,
+    "p90_ms": 2.6764165377244353,
+    "samples": 20,
+    "gbps": 214.09003894885998,
+    "pct_ceiling": 97.09393605546553
+   },
+   "torch_mps": {
+    "median_ms": 2.4486665206495672,
+    "p10_ms": 2.4401977425441146,
+    "p90_ms": 2.531312493374571,
+    "samples": 11,
+    "gbps": 219.2503174575124,
+    "pct_ceiling": 99.43422126447132
+   },
+   "mlx": null
+  },
+  {
+   "kernel": "merge, 2 parts",
+   "shape": "4,096 tokens \u00d7 32 heads \u00d7 128",
+   "bytes": 102236160,
+   "kvkernels": {
+    "median_ms": 0.8171615045284852,
+    "p10_ms": 0.8123750012600794,
+    "p90_ms": 0.859296866110526,
+    "samples": 16,
+    "gbps": 125.11132674928422,
+    "pct_ceiling": 56.74038464774702
+   },
+   "torch_mps": {
+    "median_ms": 5.260375095531344,
+    "p10_ms": 5.181416985578835,
+    "p90_ms": 5.620999960228801,
+    "samples": 19,
+    "gbps": 19.435146380882415,
+    "pct_ceiling": 8.814211390679267
+   },
+   "mlx": {
+    "median_ms": 3.442104032728821,
+    "p10_ms": 3.4017915022559464,
+    "p90_ms": 3.613270469941199,
+    "samples": 15,
+    "gbps": 29.70164731452045,
+    "pct_ceiling": 13.470266338673085
+   }
+  },
+  {
+   "kernel": "decode attention",
+   "shape": "32 requests sharing 4,096 tokens, suffixes 0-666",
+   "flops": 2299068416,
+   "bytes": 55197696,
+   "kvkernels": {
+    "median_ms": 1.476854260545224,
+    "p10_ms": 1.4699375024065375,
+    "p90_ms": 1.5450729988515377,
+    "samples": 17,
+    "gbps": 37.375181474996836,
+    "pct_ceiling": 16.95036115651137
+   },
+   "kvkernels_unshared": {
+    "median_ms": 3.0399375245906413,
+    "p10_ms": 3.008646017406136,
+    "p90_ms": 3.1749579939059913,
+    "samples": 17,
+    "gbps": 18.15750999929939,
+    "pct_ceiling": 8.234778803602243
+   },
+   "torch_mps": {
+    "median_ms": 3.418437496293336,
+    "p10_ms": 3.3701040083542466,
+    "p90_ms": 3.5745829809457064,
+    "samples": 15,
+    "gbps": 16.14705433691612,
+    "pct_ceiling": 7.322998626980303
+   },
+   "mlx": {
+    "median_ms": 3.2369164982810616,
+    "p10_ms": 3.2038334757089615,
+    "p90_ms": 3.4887499641627073,
+    "samples": 16,
+    "gbps": 17.052554809279847,
+    "pct_ceiling": 7.733660446621892
+   }
+  }
+ ],
+ "environment": {
+  "macos_version": "27.2.1",
+  "macos_build": "26B131",
+  "chip": "Apple M4 Pro",
+  "gpu_name": "Apple M4 Pro",
+  "gpu_cores": 16,
+  "metal_support": "Metal 4",
+  "gpu_family": "apple9",
+  "mtl_triton_build_id": "b7ddcf86-9eb762dfa40b5cdc",
+  "developer_dir": "/Applications/Xcode.app/Contents/Developer",
+  "xcode_version": "Xcode 27.2",
+  "metal_compiler_version": null,
+  "power_source": "AC Power",
+  "power_mode": 2,
+  "low_power_mode": false,
+  "python": "3.12.16",
+  "torch": "2.14.1",
+  "triton": "3.9.0+gitb7ddcf86",
+  "triton_git_sha": "b7ddcf86c095de79527ba3098503e73158bb94bd",
+  "pytorch_mps_fast_math": null,
+  "mtl_triton_version": "0.0.0",
+  "mtl_triton_git_sha": "6686b3ab903ff3b7fedd66a3209a6cbbab305a9a",
+  "dirty": true
+ }
+}

@@ -48,9 +48,15 @@ conformance = [
 bench = [
     "mlx>=0.32.5",
 ]
+# kvkernels' Triton kernels, run unmodified by tests/test_kvkernels.py and
+# benchmarks/kvkernels_ops.py. It requires Triton on Linux only, so here it adds
+# nothing beyond torch.
+workloads = [
+    "kvkernels==0.1.0",
+]
 
 [tool.uv]
-default-groups = ["dev", "triton-build", "conformance"]
+default-groups = ["dev", "triton-build", "conformance", "workloads"]
 
 [build-system]
 requires = ["hatchling>=1.26"]

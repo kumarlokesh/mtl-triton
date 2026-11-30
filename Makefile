@@ -36,11 +36,13 @@ conformance:
 	uv run --inexact python scripts/conformance.py
 	uv run --inexact python scripts/conformance_report.py
 
-# The roofline and kernel benchmarks into results/, then results/README.md.
+# The roofline, kernel, matmul and kvkernels benchmarks into results/, then
+# results/README.md.
 bench:
 	uv run --inexact python benchmarks/roofline.py --out results/roofline-$(TODAY).json
 	uv run --inexact python benchmarks/kernels.py --out results/kernels-$(TODAY).json
 	uv run --inexact python benchmarks/matmul.py --out results/matmul-$(TODAY).json
+	uv run --inexact python benchmarks/kvkernels_ops.py --out results/kvkernels-$(TODAY).json
 	uv run --inexact python benchmarks/report.py
 
 TODAY := $(shell date +%F)

@@ -105,6 +105,88 @@ def range_sum_kernel(out_ptr, lo, hi, STEP: tl.constexpr):
     tl.store(out_ptr, acc)
 
 
+# Early returns: Triton writes an `if` that contains a `return` as branches
+# between blocks, which the backend structures again.
+
+
+@triton.jit
+def guarded_sum_kernel(x_ptr, out_ptr, num_rows, BLOCK: tl.constexpr):
+    # Programs past the last row return before a reduction (and its barrier).
+    row = tl.program_id(0)
+    if row >= num_rows:
+        return
+    offs = row * BLOCK + tl.arange(0, BLOCK)
+    tl.store(out_ptr + row, tl.sum(tl.load(x_ptr + offs), axis=0))
+
+
+@triton.jit
+def nested_return_kernel(cond_ptr, val_ptr, out_ptr):
+    # The shape of Triton's test_nested_if_else_return, one combination of the
+    # three conditions per program; `val` reaches the store from two paths.
+    c = cond_ptr + 3 * tl.program_id(0)
+    val = 0
+    if tl.load(c):
+        if tl.load(c + 1):
+            val = tl.load(val_ptr)
+        else:
+            return
+    else:
+        if tl.load(c + 2):  # noqa: SIM108  # an scf.if inside a branch, as in Triton's test
+            val = tl.load(val_ptr + 1)
+        else:
+            val = tl.load(val_ptr + 2)
+    tl.store(out_ptr + tl.program_id(0), val)
+
+
+@triton.jit
+def returns_in_arms_kernel(x_ptr, out_ptr, BLOCK: tl.constexpr):
+    # Both arms of the outer `if` can return; only odd rows not divisible by 3
+    # reach the last store.
+    row = tl.program_id(0)
+    x = tl.load(x_ptr + row * BLOCK + tl.arange(0, BLOCK))
+    if row % 2 == 0:
+        tl.store(out_ptr + row, tl.sum(x, axis=0))
+        return
+    else:
+        if row % 3 == 0:
+            tl.store(out_ptr + row, tl.max(x, axis=0))
+            return
+    tl.store(out_ptr + row, tl.min(x, axis=0))
+
+
+@triton.jit
+def tensor_through_join_kernel(x_ptr, out_ptr, mode_ptr, BLOCK: tl.constexpr):
+    # A whole tensor reaches the store from two paths; a third returns.
+    offs = tl.arange(0, BLOCK)
+    x = tl.load(x_ptr + offs)
+    mode = tl.load(mode_ptr)
+    y = x + 1
+    if mode == 1:
+        y = x * 2
+    elif mode == 2:
+        return
+    tl.store(out_ptr + offs, y)
+
+
+@triton.jit
+def _compare(x, y):
+    if x < y:
+        return -1
+    elif x == y:
+        return 0
+    else:
+        return 1
+
+
+@triton.jit
+def map_compare_kernel(x_ptr, y_ptr, out_ptr, BLOCK: tl.constexpr):
+    # Returns in a mapped function: one branch goes to the same block with
+    # either of two values.
+    offs = tl.arange(0, BLOCK)
+    z = tl.map_elementwise(_compare, tl.load(x_ptr + offs), tl.load(y_ptr + offs))
+    tl.store(out_ptr + offs, z)
+
+
 # Atomics (tests/test_atomics.py)
 
 
@@ -640,6 +722,31 @@ COMPILE_CASES: dict[str, tuple[Any, dict[str, str], dict[str, Any]]] = {
         for step in (1, -3)
     },
     "grid": (grid_kernel, {"out_ptr": "*i32"}, {}),
+    "guarded_sum": (
+        guarded_sum_kernel,
+        {"x_ptr": "*fp32", "out_ptr": "*fp32", "num_rows": "i32", "BLOCK": "constexpr"},
+        {"BLOCK": 256},
+    ),
+    "nested_return": (
+        nested_return_kernel,
+        {"cond_ptr": "*i32", "val_ptr": "*i32", "out_ptr": "*i32"},
+        {},
+    ),
+    "returns_in_arms": (
+        returns_in_arms_kernel,
+        {"x_ptr": "*fp32", "out_ptr": "*fp32", "BLOCK": "constexpr"},
+        {"BLOCK": 128},
+    ),
+    "map_compare": (
+        map_compare_kernel,
+        {"x_ptr": "*i32", "y_ptr": "*i32", "out_ptr": "*i32", "BLOCK": "constexpr"},
+        {"BLOCK": 128},
+    ),
+    "tensor_through_join": (
+        tensor_through_join_kernel,
+        {"x_ptr": "*fp32", "out_ptr": "*fp32", "mode_ptr": "*i32", "BLOCK": "constexpr"},
+        {"BLOCK": 256},
+    ),
     "scalars": (
         scalars_kernel,
         {

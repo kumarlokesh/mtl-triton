@@ -12,11 +12,16 @@ from tests.kernels import (
     add_kernel,
     float_ops_kernel,
     grid_kernel,
+    guarded_sum_kernel,
     int_ops_kernel,
+    map_compare_kernel,
     max_kernel,
+    nested_return_kernel,
     range_sum_kernel,
+    returns_in_arms_kernel,
     scalars_kernel,
     scale_kernel,
+    tensor_through_join_kernel,
     transpose_kernel,
 )
 
@@ -176,3 +181,68 @@ def test_loop_bounds(device: str, lo: int, hi: int, step: int) -> None:
     out = torch.zeros(1, dtype=torch.int64, device=device)
     kernel_on(range_sum_kernel, device)[(1,)](out, lo, hi, STEP=step)
     assert out.item() == sum(range(lo, hi, step))
+
+
+@pytest.mark.parametrize("num_rows", [0, 1, 5, 8])
+def test_early_return_before_a_reduction(device: str, num_rows: int) -> None:
+    if device == "cpu":
+        pytest.skip(
+            "tl.sum calls a @triton.jit combine function, which the interpreter "
+            "runs only when TRITON_INTERPRET=1 is set before Triton is imported"
+        )
+    x = torch.randn(8 * 256, generator=generator(1))
+    out = torch.full((8,), -1.0, device=device)
+    kernel_on(guarded_sum_kernel, device)[(8,)](x.to(device), out, num_rows, BLOCK=256)
+    ref32, ref_low = torch.full((8,), -1.0), torch.full((8,), -1.0)
+    ref32[:num_rows] = x.view(8, 256)[:num_rows].double().sum(dim=1).float()
+    ref_low[:num_rows] = x.view(8, 256)[:num_rows].sum(dim=1)
+    assert_close(out, ref32, ref_low)
+
+
+def test_nested_returns(device: str) -> None:
+    combos = [(a, b, c) for a in (1, 0) for b in (1, 0) for c in (1, 0)]
+    cond = torch.tensor(combos, dtype=torch.int32).flatten()
+    vals = torch.tensor([1, 2, 3], dtype=torch.int32)
+    out = torch.full((8,), -1, dtype=torch.int32, device=device)
+    kernel_on(nested_return_kernel, device)[(8,)](cond.to(device), vals.to(device), out)
+    expected = [(1 if b else -1) if a else (2 if c else 3) for a, b, c in combos]
+    assert_exact(out, torch.tensor(expected, dtype=torch.int32))
+
+
+def test_returns_in_both_arms(device: str) -> None:
+    if device == "cpu":
+        pytest.skip(
+            "tl.sum calls a @triton.jit combine function, which the interpreter "
+            "runs only when TRITON_INTERPRET=1 is set before Triton is imported"
+        )
+    x = torch.randn(12, 128, generator=generator(2))
+    out = torch.empty(12, device=device)
+    kernel_on(returns_in_arms_kernel, device)[(12,)](x.to(device), out, BLOCK=128)
+
+    def ref(r: int, wide: bool) -> torch.Tensor:
+        row = x[r].double() if wide else x[r]
+        return (row.sum() if r % 2 == 0 else row.max() if r % 3 == 0 else row.min()).float()
+
+    ref32 = torch.stack([ref(r, True) for r in range(12)])
+    assert_close(out, ref32, torch.stack([ref(r, False) for r in range(12)]))
+
+
+@pytest.mark.parametrize("mode", [0, 1, 2])
+def test_tensor_reaches_the_join_from_two_paths(device: str, mode: int) -> None:
+    x = torch.randn(256, generator=generator(3))
+    out = torch.full((256,), 7.0, device=device)
+    mode_t = torch.tensor([mode], dtype=torch.int32, device=device)
+    kernel_on(tensor_through_join_kernel, device)[(1,)](x.to(device), out, mode_t, BLOCK=256)
+    ref = {0: x + 1, 1: x * 2, 2: torch.full((256,), 7.0)}[mode]
+    assert_exact(out, ref)
+
+
+def test_returns_in_a_mapped_function(device: str) -> None:
+    if device == "cpu":
+        pytest.skip("the interpreter cannot run tl.map_elementwise (its builder has no new_block)")
+    g = generator(4)
+    x = torch.randint(-3, 3, (128,), generator=g, dtype=torch.int32)
+    y = torch.randint(-3, 3, (128,), generator=g, dtype=torch.int32)
+    out = torch.empty(128, dtype=torch.int32, device=device)
+    kernel_on(map_compare_kernel, device)[(1,)](x.to(device), y.to(device), out, BLOCK=128)
+    assert_exact(out, (x > y).int() - (x < y).int())
