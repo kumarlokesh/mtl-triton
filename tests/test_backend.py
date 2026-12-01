@@ -235,3 +235,37 @@ def test_device_properties_answer_the_occupancy_formula() -> None:
         threads = kernel.n_max_threads
         expected = props["max_threads_per_sm"] * threads // (1024 * 32 * num_warps)
         assert occupancy == expected > 0
+
+
+# The check that the installed Triton is the commit mtl_triton._C was built for.
+
+
+def test_triton_check_accepts_the_commit_the_extension_was_built_for() -> None:
+    from mtl_triton.native import check_triton
+
+    check_triton("3.9.0+gitb7ddcf86", "b7ddcf86c095de79527ba3098503e73158bb94bd")
+
+
+@pytest.mark.parametrize(
+    ("installed", "found"),
+    [
+        ("3.9.0+git12345678", "the installed Triton is 3.9.0+git12345678"),
+        ("3.9.0", "the installed Triton is 3.9.0"),  # a release-branch build
+        (None, "Triton is not installed"),
+    ],
+)
+def test_triton_check_says_what_to_install(installed: str | None, found: str) -> None:
+    from mtl_triton.native import check_triton
+
+    with pytest.raises(ImportError) as e:
+        check_triton(installed, "b7ddcf86c095de79527ba3098503e73158bb94bd")
+    assert "needs Triton 3.9.0 built from source at commit b7ddcf86 (tag v3.9.0)" in str(e.value)
+    assert found in str(e.value) and "README" in str(e.value)
+
+
+def test_triton_release_matches_the_installed_build() -> None:
+    import importlib.metadata
+
+    from mtl_triton.native import TRITON_RELEASE
+
+    assert importlib.metadata.version("triton").split("+")[0] == TRITON_RELEASE

@@ -1,4 +1,7 @@
 cmake_minimum_required(VERSION 3.20)
+# The oldest supported macOS; the wheel's platform tag says the same, and the
+# Triton SDK was built for it (scripts/build_triton.sh).
+set(CMAKE_OSX_DEPLOYMENT_TARGET "26.0" CACHE STRING "Minimum macOS version")
 project(mtl_triton_native C CXX OBJCXX)
 
 set(CMAKE_CXX_STANDARD 17)
@@ -23,7 +26,9 @@ string(STRIP "${LLVM_DIR}" LLVM_DIR)
 get_filename_component(MLIR_DIR "${LLVM_DIR}/../mlir" ABSOLUTE)
 find_package(MLIR REQUIRED CONFIG)
 
-find_package(Python 3.11 REQUIRED COMPONENTS Interpreter Development.Module)
+# Python's stable ABI (3.12+): one extension, and one wheel, for every later Python.
+find_package(Python 3.12 REQUIRED COMPONENTS Interpreter Development.Module
+             Development.SABIModule)
 execute_process(COMMAND "${Python_EXECUTABLE}" -m nanobind --cmake_dir
                 OUTPUT_VARIABLE nanobind_ROOT OUTPUT_STRIP_TRAILING_WHITESPACE)
 find_package(nanobind CONFIG REQUIRED)
@@ -63,7 +68,7 @@ target_link_libraries(mtl_lowering PUBLIC
   MLIRNVVMToLLVMIRTranslation MLIRROCDLToLLVMIRTranslation LLVMPasses)
 
 # The Python module: RTTI and exceptions on.
-nanobind_add_module(_C NB_STATIC Module.cpp Device.mm)
+nanobind_add_module(_C NB_STATIC STABLE_ABI Module.cpp Device.mm)
 target_compile_definitions(_C PRIVATE
   MTL_BUILD_ID="${MTL_BUILD_ID}" MTL_TRITON_SHA="${MTL_TRITON_SHA}")
 target_compile_options(_C PRIVATE $<$<COMPILE_LANGUAGE:OBJCXX>:-fobjc-arc>)

@@ -1,18 +1,32 @@
 [project]
 name = "mtl-triton"
-version = "0.0.0"
+dynamic = ["version"]
 description = "A Metal backend for Triton: run @triton.jit kernels on Apple silicon GPUs"
 readme = "README.md"
 license = "MIT"
 license-files = ["LICENSE"]
-requires-python = ">=3.11"
-# Triton is deliberately not listed. PyPI has no macOS wheels for it, so
-# scripts/build_triton.sh builds the pinned tag from source and installs the
-# wheel into the venv. `make sync` runs `uv sync --inexact` so
-# uv never removes it.
+# The extension uses Python's stable ABI, which starts at 3.12.
+requires-python = ">=3.12"
+# Triton is deliberately not listed: PyPI has no macOS distribution of it, so
+# a requirement could never resolve. Users build Triton v3.9.0 from its tag
+# (README, "Install"); here scripts/build_triton.sh builds it into the venv,
+# and `make sync` runs `uv sync --inexact` so uv never removes it. mtl_triton
+# checks at import that the installed Triton is the commit _C was built for.
+# torch: every version the full test suite has passed on.
 dependencies = [
-    "torch==2.14.1",
+    "torch>=2.14.1,<2.16",
 ]
+classifiers = [
+    "Development Status :: 3 - Alpha",
+    "Intended Audience :: Developers",
+    "License :: OSI Approved :: MIT License",
+    "Operating System :: MacOS",
+    "Programming Language :: Python :: 3",
+    "Topic :: Software Development :: Compilers",
+]
+
+[project.urls]
+Source = "https://github.com/kumarlokesh/mtl-triton"
 
 # Triton imports <value>.compiler and <value>.driver for each entry point.
 [project.entry-points."triton.backends"]
@@ -57,23 +71,33 @@ workloads = [
 
 [tool.uv]
 default-groups = ["dev", "triton-build", "conformance", "workloads"]
+# The development environment stays on one torch; the package allows a range.
+constraint-dependencies = ["torch==2.14.1"]
 
 [build-system]
 requires = ["hatchling>=1.26"]
 build-backend = "hatchling.build"
 
+[tool.hatch.version]
+path = "src/mtl_triton/__init__.py"
+
 [tool.hatch.build.targets.wheel]
 packages = ["src/mtl_triton"]
+# The extension is built by scripts/build_ext.sh and ignored by git.
+artifacts = ["src/mtl_triton/_C*.so"]
+
+# hatch_build.py: a platform-specific wheel tag, since the wheel holds _C.
+[tool.hatch.build.targets.wheel.hooks.custom]
 
 [tool.ruff]
 line-length = 100
-target-version = "py311"
+target-version = "py312"
 
 [tool.ruff.lint]
 select = ["E", "F", "I", "UP", "B", "SIM"]
 
 [tool.mypy]
-python_version = "3.11"
+python_version = "3.12"
 strict = true
 files = ["src", "scripts", "tests"]
 

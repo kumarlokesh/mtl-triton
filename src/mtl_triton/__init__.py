@@ -9,7 +9,7 @@ from __future__ import annotations
 import warnings
 from importlib.metadata import entry_points
 
-__version__ = "0.0.0"
+__version__ = "0.1.0"
 
 
 def _warn_on_name_collision() -> None:

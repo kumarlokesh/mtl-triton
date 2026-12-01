@@ -15,3 +15,6 @@ src/mtl_triton/_C*.so
 
 # macOS
 .DS_Store
+
+# Release wheels (make wheel)
+dist/

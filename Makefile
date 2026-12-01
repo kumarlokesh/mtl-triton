@@ -1,4 +1,4 @@
-.PHONY: sync build-triton build-ext fmt lint test test-gpu conformance bench env
+.PHONY: sync build-triton build-ext fmt lint test test-gpu conformance bench wheel check-wheel env
 
 export UV_SYSTEM_CERTS := 1
 
@@ -46,6 +46,17 @@ bench:
 	uv run --inexact python benchmarks/report.py
 
 TODAY := $(shell date +%F)
+
+# The release wheel (tagged cp312-abi3-macosx_26_0_arm64) into dist/, from the
+# extension that build-ext built.
+wheel: build-ext
+	rm -rf dist
+	uv build --wheel -o dist
+
+# The full test suite against the wheel in clean venvs, one per supported
+# torch; must pass before a wheel is published.
+check-wheel:
+	scripts/check_wheel.sh
 
 env:
 	uv run --inexact python scripts/env_report.py

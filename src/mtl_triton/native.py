@@ -8,8 +8,29 @@ Triton build.
 from __future__ import annotations
 
 import functools
+import importlib.metadata
 from types import ModuleType
 from typing import Any
+
+from mtl_triton import __version__
+
+# The Triton release mtl_triton._C is built against; its commit is _C.triton_sha.
+TRITON_RELEASE = "3.9.0"
+
+
+def check_triton(installed: str | None, built_sha: str) -> None:
+    """Raise ImportError unless `installed` (Triton's package version, None when
+    it is missing) is a source build of the commit `built_sha`. Source builds
+    are versioned "<release>+git<short sha>"."""
+    _, _, local = (installed or "").partition("+git")
+    if local and built_sha.startswith(local[:8]):
+        return
+    found = f"the installed Triton is {installed}" if installed else "Triton is not installed"
+    raise ImportError(
+        f"mtl-triton {__version__} needs Triton {TRITON_RELEASE} built from source at commit "
+        f'{built_sha[:8]} (tag v{TRITON_RELEASE}); {found}. See "Install" in mtl-triton\'s '
+        "README. (In a development checkout, `make build-triton` and `make build-ext`.)"
+    )
 
 
 @functools.cache
@@ -20,16 +41,11 @@ def native() -> ModuleType:
         raise ImportError(
             "mtl_triton._C is not built; run `make build-ext` (after `make build-triton`)"
         ) from e
-    import importlib.metadata
-
-    # Source builds are versioned "<release>+git<short sha>" in their metadata.
-    version = importlib.metadata.version("triton")
-    _, _, local = version.partition("+git")
-    if not local or not _C.triton_sha.startswith(local[:8]):
-        raise ImportError(
-            f"mtl_triton._C was built against Triton {_C.triton_sha[:8]}, but Triton "
-            f"{version} is installed; rebuild with `make build-ext`"
-        )
+    try:
+        installed: str | None = importlib.metadata.version("triton")
+    except importlib.metadata.PackageNotFoundError:
+        installed = None
+    check_triton(installed, _C.triton_sha)
     module: ModuleType = _C
     return module
 

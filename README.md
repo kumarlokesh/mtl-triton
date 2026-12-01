@@ -33,12 +33,47 @@ to compile unmodified `@triton.jit` kernels and run them on Apple silicon GPUs.
 ## Requirements
 
 - macOS 26 or later, on an Apple silicon Mac (M1 or later)
-- Triton 3.9.0, built from source (Triton publishes no macOS wheels), and
-  PyTorch 2.14.1
-- To build: Python 3.12, [uv](https://docs.astral.sh/uv/), and the Xcode
-  Command Line Tools
+- Python 3.12 or later
+- PyTorch 2.14 or 2.15
+- Triton 3.9.0, built from source at its `v3.9.0` tag: Triton publishes no
+  macOS wheels, and mtl-triton is built against that exact commit
+- To build Triton: the Xcode Command Line Tools (`xcode-select --install`)
 
-## Building
+## Install
+
+Build Triton from its tag (about 10 minutes, plus a one-time download of
+Triton's LLVM), then install mtl-triton:
+
+```sh
+TRITON_BUILD_PROTON=OFF pip install "git+https://github.com/triton-lang/triton.git@v3.9.0"
+pip install mtl-triton
+```
+
+Install Triton from the tag, not from a release branch or another fork:
+mtl-triton checks at import that Triton is the commit it was built for
+(`3.9.0+gitb7ddcf86`), and says so if it is not. Then any Triton kernel runs on
+tensors on the `mps` device:
+
+```python
+import torch, triton, triton.language as tl
+
+
+@triton.jit
+def add(x, y, out, n, BLOCK: tl.constexpr):
+    offs = tl.program_id(0) * BLOCK + tl.arange(0, BLOCK)
+    mask = offs < n
+    tl.store(out + offs, tl.load(x + offs, mask=mask) + tl.load(y + offs, mask=mask), mask=mask)
+
+
+x = torch.rand(10_000, device="mps")
+y = torch.rand_like(x)
+out = torch.empty_like(x)
+add[(triton.cdiv(x.numel(), 1024),)](x, y, out, x.numel(), BLOCK=1024)
+```
+
+## Building from source
+
+Needs [uv](https://docs.astral.sh/uv/) and the Xcode Command Line Tools.
 
 ```sh
 make build-triton   # build the pinned Triton from source (about 5-10 minutes)
@@ -46,6 +81,8 @@ make sync           # install the Python dependencies
 make build-ext      # build mtl_triton._C against that Triton
 make test           # host and compile tiers
 make test-gpu       # all tiers, including kernels on the GPU
+make wheel          # the release wheel, into dist/
+make check-wheel    # the test suite against that wheel, in clean environments
 ```
 
 To see the generated MSL for a kernel, set `TRITON_KERNEL_DUMP=1` (it is
