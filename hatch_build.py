@@ -13,7 +13,9 @@ TAG = "cp312-abi3-macosx_26_0_arm64"
 
 class CustomBuildHook(BuildHookInterface):
     def initialize(self, version: str, build_data: dict[str, Any]) -> None:
-        if self.target_name != "wheel":
+        # An editable install (`uv sync`) points at src/, where the extension
+        # appears once `make build-ext` has run, which is after the sync.
+        if self.target_name != "wheel" or version == "editable":
             return
         if not (Path(self.root) / "src" / "mtl_triton" / "_C.abi3.so").exists():
             raise RuntimeError("mtl_triton/_C.abi3.so is not built; run `make build-ext`")
