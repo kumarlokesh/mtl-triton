@@ -28,12 +28,12 @@ add[(triton.cdiv(x.numel(), 1024),)](x, y, out, x.numel(), BLOCK=1024)
 - Inference kernels: [kvkernels](https://pypi.org/project/kvkernels/)' paged
   KV-cache copies and shared-prefix decode attention.
 - 91.4% of Triton 3.9.0's in-scope language tests, with no wrong results
-  ([conformance](conformance/README.md)).
+  ([conformance](https://github.com/kumarlokesh/mtl-triton/blob/main/conformance/README.md)).
 
 Anything unsupported fails at compile time with an error that names it. The
 main gaps are fp64 and fp8 (Apple GPUs have neither), tensor descriptors,
 `tl.dot_scaled`, and kernels with more than 31 arguments; bf16 needs an M3 or
-M4 for now. [docs/metal-notes.md](docs/metal-notes.md) lists every difference
+M4 for now. [docs/metal-notes.md](https://github.com/kumarlokesh/mtl-triton/blob/main/docs/metal-notes.md) lists every difference
 from Triton on NVIDIA and AMD GPUs, with tips for fast kernels on Apple GPUs.
 
 ## Install
@@ -55,7 +55,7 @@ so build from the tag, not a release branch or a fork.
 On an M4 Pro, memory-bound kernels reach the measured copy bandwidth (about
 220 GB/s), matmul and attention reach about 70% of PyTorch MPS's speed, and
 kvkernels' shared-prefix decode attention runs 2.2× faster than MLX's dense
-attention on the same batch. [results/README.md](results/README.md) has every
+attention on the same batch. [results/README.md](https://github.com/kumarlokesh/mtl-triton/blob/main/results/README.md) has every
 number and how it was measured.
 
 Time kernels with `mtl_triton.testing.do_bench`: `triton.testing.do_bench`
@@ -86,4 +86,4 @@ make bench          # benchmarks into results/
 
 ## License
 
-[MIT](LICENSE)
+[MIT](https://github.com/kumarlokesh/mtl-triton/blob/main/LICENSE)

@@ -27,6 +27,7 @@ classifiers = [
 
 [project.urls]
 Source = "https://github.com/kumarlokesh/mtl-triton"
+Changelog = "https://github.com/kumarlokesh/mtl-triton/blob/main/CHANGELOG.md"
 
 # Triton imports <value>.compiler and <value>.driver for each entry point.
 [project.entry-points."triton.backends"]
